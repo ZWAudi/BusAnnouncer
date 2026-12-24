@@ -104,18 +104,30 @@ final class LocationManager: NSObject, ObservableObject {
     }
 
     private func applyRegionMonitoring() {
-        // 先清掉本 App 之前挂的监控（只会有下一站一个）
-        for region in manager.monitoredRegions {
-            manager.stopMonitoring(for: region)
-        }
         guard desiredRegionEnabled, isAuthorized,
               CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self),
               let station = desiredRegionStation,
               let coordinate = station.coordinate else {
+            for region in manager.monitoredRegions {
+                manager.stopMonitoring(for: region)
+            }
             return
         }
         // 区域半径不能超过系统上限，站点半径最大 1000 米，这里再兜底夹一次
         let radius = min(station.radius, manager.maximumRegionMonitoringDistance)
+        // 幂等：监控目标没变就不要反复拆了重挂。重挂会反复触发
+        // requestState/进入事件，也浪费系统区域监控名额。
+        let existing = manager.monitoredRegions.compactMap { $0 as? CLCircularRegion }
+        if existing.count == 1, let current = existing.first,
+           current.identifier == station.id.uuidString,
+           abs(current.radius - radius) < 0.5,
+           abs(current.center.latitude - coordinate.latitude) < 0.000001,
+           abs(current.center.longitude - coordinate.longitude) < 0.000001 {
+            return
+        }
+        for region in manager.monitoredRegions {
+            manager.stopMonitoring(for: region)
+        }
         let region = CLCircularRegion(center: coordinate,
                                       radius: radius,
                                       identifier: station.id.uuidString)
@@ -135,6 +147,9 @@ extension LocationManager: CLLocationManagerDelegate {
             locationError = nil
             start()
         } else {
+            // 权限被关后清掉旧定位，避免界面还显示过期距离/车速
+            location = nil
+            speedKmh = nil
             applyRegionMonitoring()
         }
     }
@@ -166,20 +181,32 @@ extension LocationManager: CLLocationManagerDelegate {
                          didDetermineState state: CLRegionState,
                          for region: CLRegion) {
         // requestState 的结果：已经在区域内时等同一次进入事件，走同一套防误报判定
-        guard state == .inside, let id = UUID(uuidString: region.identifier) else { return }
-        onRegionEnter?(id)
+        guard let id = UUID(uuidString: region.identifier) else { return }
+        if state == .inside {
+            onRegionEnter?(id)
+        } else if state == .outside {
+            // 挂监控时车在范围外，也算「曾离开过」，之后进入可以触发
+            onRegionExit?(id)
+        }
     }
 
     func locationManager(_ manager: CLLocationManager,
                          monitoringDidFailFor region: CLRegion?,
                          withError error: Error) {
-        // 区域监控失败不打扰驾驶：持续定位判定还在，自动播报仍有一条路
+        // 区域监控失败不弹窗：持续定位判定还在，只在状态区留一行小字
+        let message = "区域监控没挂上，仍靠持续定位判定快到站。"
+        if locationError != message {
+            locationError = message
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         if let clError = error as? CLError, clError.code == .locationUnknown {
             return // 暂时拿不到信号，继续等下一次，不打扰驾驶
         }
-        locationError = "定位失败：\(error.localizedDescription)"
+        let message = "定位失败：\(error.localizedDescription)"
+        if locationError != message {
+            locationError = message
+        }
     }
 }

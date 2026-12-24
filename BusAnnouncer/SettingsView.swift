@@ -24,6 +24,8 @@ struct SettingsView: View {
                             }
                             locationManager.start()
                             store.resetAutoTracking()
+                        } else {
+                            store.clearPendingTerminusSwitch()
                         }
                         locationManager.updateMonitoredRegion(
                             station: store.nextStation, enabled: newValue)
@@ -176,8 +178,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct AboutView: View {
     private var versionText: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
         return "版本 \(version)（build \(build)）"
     }
 

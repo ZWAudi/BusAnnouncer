@@ -48,13 +48,17 @@ struct StationListView: View {
                             store.stations.remove(atOffsets: offsets)
                             if let currentID = store.settings.currentStationID,
                                removedIDs.contains(currentID) {
-                                store.settings.currentStationID = store.stations.first?.id
-                                store.settings.enRoute = false
+                                // 回到当前方向的始发站，而不是列表第一站
+                                store.settings.currentStationID = store.orderedStations.first?.id
                             }
+                            // 删站后行车状态重新对齐：停靠中、清终点待切换
+                            store.settings.enRoute = false
+                            store.clearPendingTerminusSwitch()
                             store.resetAutoTracking()
                         }
                         .onMove { source, destination in
                             store.stations.move(fromOffsets: source, toOffset: destination)
+                            store.clearPendingTerminusSwitch()
                             store.resetAutoTracking()
                         }
                     } footer: {
@@ -133,8 +137,7 @@ struct StationEditView: View {
 
     @State private var draft: Station
     private let isNew: Bool
-    @State private var showNameAlert = false
-    @State private var copyNotice: String?
+    @State private var notice: String?
 
     init(station: Station, isNew: Bool) {
         _draft = State(initialValue: station)
@@ -157,6 +160,7 @@ struct StationEditView: View {
                 Section {
                     Button {
                         store.setCurrent(draft)
+                        notice = "已设为当前站。这一页没保存的修改请再点右上角「保存」。"
                     } label: {
                         Label("设为当前站", systemImage: "checkmark.circle")
                     }
@@ -176,16 +180,13 @@ struct StationEditView: View {
                     .bold()
             }
         }
-        .alert("请先填站名", isPresented: $showNameAlert) {
-            Button("知道了", role: .cancel) {}
-        }
         .alert("提示", isPresented: Binding(
-            get: { copyNotice != nil },
-            set: { if !$0 { copyNotice = nil } }
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
         )) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text(copyNotice ?? "")
+            Text(notice ?? "")
         }
     }
 
@@ -354,7 +355,7 @@ struct StationEditView: View {
             draft.returnArrivalAudio = arrival
             copied.append("到站")
         }
-        copyNotice = copied.isEmpty
+        notice = copied.isEmpty
             ? "去程还没有上传音频，先上传再复制。"
             : "已把去程\(copied.joined(separator: "和"))音频复制到返程，点右上角「保存」生效。"
     }
@@ -374,16 +375,26 @@ struct StationEditView: View {
             locationManager.requestWhenInUse()
         }
         locationManager.start()
-        if let coordinate = locationManager.location?.coordinate {
-            draft.latitude = coordinate.latitude
-            draft.longitude = coordinate.longitude
+        guard let location = locationManager.location else {
+            notice = locationManager.isDenied
+                ? "定位权限已关闭，用不了当前位置。请到系统设置里打开定位，或在地图上选点。"
+                : "还没拿到定位，等几秒再点一次，或在地图上选点。"
+            return
         }
+        if abs(location.timestamp.timeIntervalSinceNow) > 30
+            || location.horizontalAccuracy < 0 || location.horizontalAccuracy > 100 {
+            notice = "当前定位不够准（可能刚打开 App 或在室内），等定位稳定后再点，或在地图上选点。"
+            return
+        }
+        draft.latitude = location.coordinate.latitude
+        draft.longitude = location.coordinate.longitude
+        notice = "已把当前位置设为站点位置，点右上角「保存」生效。"
     }
 
     private func save() {
         draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !draft.name.isEmpty else {
-            showNameAlert = true
+            notice = "请先填站名。"
             return
         }
         if isNew {
@@ -393,7 +404,12 @@ struct StationEditView: View {
             }
         } else if let idx = store.stations.firstIndex(where: { $0.id == draft.id }) {
             store.stations[idx] = draft
+        } else {
+            // 编辑期间这站被删了，不能静默丢掉这次编辑
+            notice = "这个站点已经被删除，这次修改没有保存。"
+            return
         }
+        store.clearPendingTerminusSwitch()
         store.resetAutoTracking()
         dismiss()
     }

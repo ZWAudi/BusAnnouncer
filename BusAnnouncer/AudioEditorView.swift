@@ -1,8 +1,9 @@
 import SwiftUI
+import AVFoundation
 import UniformTypeIdentifiers
 
 /// 编辑一处播报音频：只支持上传音频文件，可试听、替换、删除。
-/// audio 为 nil 表示还没上传，播报时驾驶页会明确提示，不会合成语音兜底。
+/// audio 为 nil 表示还没上传，播报时驾驶页会明确提示。
 struct AudioEditorView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var engine: AudioEngine
@@ -65,11 +66,11 @@ struct AudioEditorView: View {
                         if isPreviewPlaying {
                             engine.stop()
                         }
-                        audio = nil
+                        // 和上传一样先改草稿，点「保存」才生效，
+                        // 避免在站点页没保存就以为删掉了
                         draftAudio = nil
-                        dismiss()
                     } label: {
-                        Label("删除这段音频", systemImage: "trash")
+                        Label("删除这段音频（保存后生效）", systemImage: "trash")
                     }
                 }
             }
@@ -109,7 +110,17 @@ struct AudioEditorView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         do {
             guard let url = try result.get().first else { return }
-            draftAudio = try store.importAudioFile(from: url)
+            let imported = try store.importAudioFile(from: url)
+            // 上传时就验证能播，格式不支持当场告诉司机，
+            // 不要等行车播报时才发现没声音
+            let fileURL = store.fileURL(for: imported)
+            guard let player = try? AVAudioPlayer(contentsOf: fileURL),
+                  player.duration > 0 else {
+                try? FileManager.default.removeItem(at: fileURL)
+                alertMessage = "这个音频文件播不出来，可能是格式不支持（比如 ogg）。请换成 mp3、m4a、wav 或 aac 再上传。"
+                return
+            }
+            draftAudio = imported
         } catch {
             alertMessage = "上传音频失败：\(error.localizedDescription)"
         }
@@ -121,13 +132,18 @@ struct AudioEditorView: View {
             return
         }
         guard let draftAudio, draftAudio.isSet else { return }
-        engine.play(title: "\(title)试听", tag: .preview,
-                    fileURL: store.fileURL(for: draftAudio))
+        let played = engine.play(title: "\(title)试听", tag: .preview,
+                                 fileURL: store.fileURL(for: draftAudio))
+        if !played {
+            alertMessage = engine.lastError ?? "这段音频试听失败，请重新上传。"
+        }
     }
 
     private func save() {
+        // 草稿为空 = 删除这段音频，保存后生效
         guard let draftAudio, draftAudio.isSet else {
-            alertMessage = "还没上传音频文件，请先上传再保存。"
+            audio = nil
+            dismiss()
             return
         }
         guard store.audioFileExists(draftAudio) else {

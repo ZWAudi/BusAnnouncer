@@ -29,13 +29,15 @@ struct ContentView: View {
             .tabItem { Label("设置", systemImage: "gearshape") }
             .tag(2)
         }
+        // 只有数据保存失败才弹窗（需要司机知道）；音频会话/播放问题只在
+        // 驾驶页状态区小字提示，绝不反复弹窗打扰驾驶。
         .alert("提示", isPresented: Binding(
-            get: { store.saveError != nil || engine.lastError != nil },
-            set: { if !$0 { store.saveError = nil; engine.lastError = nil } }
+            get: { store.saveError != nil },
+            set: { if !$0 { store.saveError = nil } }
         )) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text(store.saveError ?? engine.lastError ?? "")
+            Text(store.saveError ?? "")
         }
     }
 }
@@ -124,6 +126,12 @@ struct DriveView: View {
                 Text(engine.routeName)
                     .font(.headline)
                     .lineLimit(1)
+                if let notice = engine.sessionNotice ?? engine.lastError {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
             }
             Spacer()
             RoutePickerView()
@@ -186,7 +194,9 @@ struct DriveView: View {
             if store.isWaitingTerminusSwitch {
                 return "已到终点，停稳后自动切换\(store.direction.opposite.title)"
             }
-            return store.settings.autoDirectionSwitchEnabled
+            let autoSwitchReady = store.settings.autoDirectionSwitchEnabled
+                && store.settings.autoAnnounceEnabled
+            return autoSwitchReady
                 ? "已到终点，停稳后自动切换\(store.direction.opposite.title)"
                 : "已到终点，点\(store.direction.opposite.title)切换方向"
         }
@@ -445,6 +455,7 @@ struct DriveView: View {
             fileURL: store.fileURL(for: audio))
         if played {
             store.advanceToNextStation()
+            store.beginPendingTerminusSwitchIfNeeded()
             refreshRegionMonitoring()
         }
     }
@@ -496,6 +507,8 @@ struct DriveView: View {
                         }
                         locationManager.start()
                         store.resetAutoTracking()
+                    } else {
+                        store.clearPendingTerminusSwitch()
                     }
                     refreshRegionMonitoring()
                 }
@@ -650,7 +663,7 @@ struct DriveView: View {
                 : "自动发车：已到终点，点返程后起步自动播报"
         }
         if store.enRoute {
-            return "已自动发车，前往\(next.name)"
+            return "已发车，前往\(next.name)"
         }
         if !current.hasLocation {
             return "自动发车已开：\(current.name)未设位置，只靠车速判定，给它设位置后更准"
