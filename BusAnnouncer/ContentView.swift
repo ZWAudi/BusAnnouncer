@@ -41,12 +41,17 @@ struct ContentView: View {
 }
 
 // MARK: - 驾驶主页（大字大按钮，行车中好点）
+//
+// 行车流程：停靠在当前站 → 点「发车」播当前站发车音频（报下一站）→ 前往下一站
+// → 快到下一站自动播到站音频（或手动点「到站」）→ 当前站推进为该站 → 重复。
+// 到终点点「返程」：当前站不变成为返程始发站，下一站变成反方向相邻站。
 
 struct DriveView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var engine: AudioEngine
     @EnvironmentObject private var locationManager: LocationManager
     @Binding var selectedTab: Int
+    @State private var driveAlert: String?
 
     var body: some View {
         ScrollView {
@@ -67,6 +72,14 @@ struct DriveView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("公交播报")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("提示", isPresented: Binding(
+            get: { driveAlert != nil },
+            set: { if !$0 { driveAlert = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(driveAlert ?? "")
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             engine.configureSession()
@@ -74,13 +87,30 @@ struct DriveView: View {
                 locationManager.requestWhenInUse()
             }
             locationManager.start()
+            refreshRegionMonitoring()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        .onChange(of: store.nextStation?.id) { _, _ in
+            refreshRegionMonitoring()
+        }
+        .onChange(of: store.settings.autoAnnounceEnabled) { _, _ in
+            refreshRegionMonitoring()
+        }
+        .onChange(of: store.direction) { _, _ in
+            refreshRegionMonitoring()
+        }
     }
 
-    // MARK: 顶部状态：输出设备 / 定位 / 速度
+    /// 区域监控目标始终对准当前下一站。
+    private func refreshRegionMonitoring() {
+        locationManager.updateMonitoredRegion(
+            station: store.nextStation,
+            enabled: store.settings.autoAnnounceEnabled)
+    }
+
+    // MARK: 顶部状态：输出设备
 
     private var statusCard: some View {
         HStack(spacing: 12) {
@@ -103,7 +133,7 @@ struct DriveView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
 
-    // MARK: 当前站 / 下一站 / 距离 / 速度
+    // MARK: 当前站 / 下一站 / 行车状态
 
     private var stationCard: some View {
         VStack(spacing: 8) {
@@ -115,8 +145,15 @@ struct DriveView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
 
+            Text(routeStateText)
+                .font(.title3.bold())
+                .foregroundStyle(routeStateColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+
             HStack(spacing: 16) {
-                Label("下一站：\(store.nextStation?.name ?? "—")", systemImage: "arrow.right.circle")
+                Label("下一站：\(store.nextStation?.name ?? "无（终点）")",
+                      systemImage: "arrow.right.circle")
                 Label(distanceToNextText, systemImage: "location.fill")
             }
             .font(.headline)
@@ -124,27 +161,58 @@ struct DriveView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
 
-            HStack(spacing: 16) {
-                Label(locationManager.statusText, systemImage: "location")
-                if let speed = locationManager.speedKmh {
-                    Label(String(format: "%.0f km/h", speed), systemImage: "speedometer")
-                }
+            if let switchNotice = store.directionSwitchNotice {
+                Text(switchNotice)
+                    .font(.title3.bold())
+                    .foregroundStyle(.green)
+                    .multilineTextAlignment(.center)
             }
-            .font(.subheadline)
-            .foregroundStyle(locationManager.isDenied ? Color.red : Color.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-
-            if let error = locationManager.locationError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+            if let notice = store.autoNotice {
+                Text(notice)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 18)
         .padding(.horizontal, 14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var routeStateText: String {
+        guard let current = store.currentStation else { return "先去添加站点" }
+        if store.isAtTerminus {
+            if store.isWaitingTerminusSwitch {
+                return "已到终点，停稳后自动切换\(store.direction.opposite.title)"
+            }
+            return store.settings.autoDirectionSwitchEnabled
+                ? "已到终点，停稳后自动切换\(store.direction.opposite.title)"
+                : "已到终点，点\(store.direction.opposite.title)切换方向"
+        }
+        if store.enRoute, let next = store.nextStation {
+            return "前往：\(next.name)"
+        }
+        return "停靠：\(current.name)，点发车出发"
+    }
+
+    private var routeStateColor: Color {
+        if store.isAtTerminus { return Color.orange }
+        if store.enRoute { return Color.blue }
+        return Color.green
+    }
+
+    private var distanceToNextText: String {
+        guard let next = store.nextStation, let coordinate = next.coordinate,
+              let location = locationManager.location else {
+            return "距离 —"
+        }
+        let target = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let meters = location.distance(from: target)
+        if meters >= 1000 {
+            return String(format: "距离 %.1f 公里", meters / 1000)
+        }
+        return "距离 \(Int(meters.rounded())) 米"
     }
 
     // MARK: 去程 / 返程切换（大按钮，行车中好点）
@@ -161,6 +229,7 @@ struct DriveView: View {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                 store.toggleDirection()
             }
+            refreshRegionMonitoring()
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: direction.systemImage)
@@ -170,9 +239,7 @@ struct DriveView: View {
                         .font(.system(size: 28, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    Text(direction == .outbound
-                         ? "正在用去程音频，站序按列表顺序"
-                         : "正在用返程音频，站序自动反转")
+                    Text(directionSubtitle)
                         .font(.subheadline)
                         .opacity(0.9)
                         .lineLimit(1)
@@ -193,22 +260,19 @@ struct DriveView: View {
         .accessibilityLabel("当前\(direction.title)，点按切换到\(direction.opposite.title)")
     }
 
-    private var distanceToNextText: String {
-        guard let next = store.nextStation, let coordinate = next.coordinate,
-              let location = locationManager.location else {
-            return "距离 —"
+    private var directionSubtitle: String {
+        guard let current = store.currentStation else {
+            return store.direction == .outbound ? "正在用去程音频" : "正在用返程音频，站序自动反转"
         }
-        let target = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        let meters = location.distance(from: target)
-        if meters >= 1000 {
-            return String(format: "距离 %.1f 公里", meters / 1000)
+        if let next = store.nextStation {
+            return "本站 \(current.name) → 下一站 \(next.name)"
         }
-        return "距离 \(Int(meters.rounded())) 米"
+        return "本站 \(current.name) 是终点，点按切\(store.direction.opposite.title)"
     }
 
     private var emptyStationsCard: some View {
         VStack(spacing: 10) {
-            Text("还没有站点，现在点下面两个按钮会播放全局默认播报。")
+            Text("还没有站点。先按行车顺序添加站点，给每站设好地图位置并上传发车、到站音频。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -225,12 +289,12 @@ struct DriveView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
 
-    // MARK: 两个超大播报按钮
+    // MARK: 两个超大播报按钮（发车在上、到站在下，按行车先后）
 
     private var announceButtons: some View {
         VStack(spacing: 14) {
-            bigButton(kind: .arrival, color: .green, icon: "bus.fill")
-            bigButton(kind: .departure, color: .blue, icon: "arrow.right.circle.fill")
+            departureButton
+            arrivalButton
             if engine.isPlaying {
                 Button(role: .destructive) {
                     engine.stop()
@@ -245,26 +309,69 @@ struct DriveView: View {
         }
     }
 
-    private func bigButton(kind: AnnouncementKind, color: Color, icon: String) -> some View {
-        let tag: PlaybackTag = kind == .arrival ? .arrival : .departure
-        let isThisPlaying = engine.isPlaying && engine.playingTag == tag
-        return Button {
-            if isThisPlaying {
+    private var departureButton: some View {
+        let isPlaying = engine.isPlaying && engine.playingTag == .departure
+        return bigButton(title: isPlaying ? "播放中，点击停止" : "发车",
+                         subtitle: departureSubtitle,
+                         icon: isPlaying ? "waveform" : "arrow.right.circle.fill",
+                         color: .blue,
+                         isPlaying: isPlaying) {
+            if isPlaying {
                 engine.stop()
             } else {
-                play(kind: kind)
+                playDeparture()
             }
-        } label: {
+        }
+    }
+
+    private var arrivalButton: some View {
+        let isPlaying = engine.isPlaying && engine.playingTag == .arrival
+        return bigButton(title: isPlaying ? "播放中，点击停止" : "到站",
+                         subtitle: arrivalSubtitle,
+                         icon: isPlaying ? "waveform" : "bus.fill",
+                         color: .green,
+                         isPlaying: isPlaying) {
+            if isPlaying {
+                engine.stop()
+            } else {
+                playArrival()
+            }
+        }
+    }
+
+    private var departureSubtitle: String {
+        guard let current = store.currentStation else { return "还没有站点" }
+        guard let next = store.nextStation else { return "已到终点，点返程切换方向" }
+        if store.enRoute {
+            return "前往 \(next.name) · 点按重播发车音频"
+        }
+        return "播 \(current.name) 发车音频（报下一站 \(next.name)）"
+    }
+
+    private var arrivalSubtitle: String {
+        guard store.currentStation != nil else { return "还没有站点" }
+        guard let next = store.nextStation else { return "已到终点，点返程切换方向" }
+        return "播 \(next.name) 到站音频（自动播报的备份）"
+    }
+
+    private func bigButton(title: String, subtitle: String, icon: String,
+                           color: Color, isPlaying: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 8) {
                 HStack(spacing: 12) {
-                    Image(systemName: isThisPlaying ? "waveform" : icon)
+                    Image(systemName: icon)
                         .font(.system(size: 34, weight: .bold))
-                    Text(isThisPlaying ? "播放中，点击停止" : kind.title)
+                    Text(title)
                         .font(.system(size: 34, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                 }
-                if isThisPlaying {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if isPlaying {
                     if engine.progress > 0 {
                         ProgressView(value: engine.progress)
                             .tint(.white)
@@ -277,60 +384,108 @@ struct DriveView: View {
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .frame(height: 128)
-            .background(color.opacity(isThisPlaying ? 0.75 : 1),
+            .background(color.opacity(isPlaying ? 0.75 : 1),
                         in: RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(.plain)
     }
 
-    private func play(kind: AnnouncementKind) {
-        let station = store.currentStation
-        let payload = store.playbackPayload(station: station, kind: kind)
-        let title = station.map { "\(store.direction.title) · \($0.name) · \(kind.title)" }
-            ?? "\(store.direction.title) · \(kind.title)"
-        engine.play(title: title,
-                    tag: kind == .arrival ? .arrival : .departure,
-                    audio: payload.audio,
-                    spokenText: payload.spokenText,
-                    fileURL: payload.fileURL,
-                    speechRate: store.settings.speechRate)
+    /// 点「发车」：播当前站发车音频（内容就是报下一站），然后进入前往下一站状态。
+    /// 已在前往途中再点是重播，不重复推进。没上传音频只提示，不推进状态。
+    private func playDeparture() {
+        guard let current = store.currentStation else {
+            driveAlert = "还没有站点，先去「站点」里添加。"
+            return
+        }
+        guard let next = store.nextStation else {
+            driveAlert = "已到终点，点返程切换方向。"
+            return
+        }
+        guard let audio = store.uploadedAudio(station: current, kind: .departure) else {
+            driveAlert = "\(current.name)站还没上传发车音频，去「站点」里给它上传。"
+            return
+        }
+        guard store.audioFileExists(audio) else {
+            driveAlert = "\(current.name)站的发车音频文件不在手机里了，去「站点」里重新上传。"
+            return
+        }
+        store.autoNotice = nil
+        let played = engine.play(
+            title: "\(store.direction.title) · \(current.name)发车 · 下一站\(next.name)",
+            tag: .departure,
+            fileURL: store.fileURL(for: audio))
+        if played {
+            store.markDeparted()
+        }
     }
 
-    // MARK: 上一站 / 下一站
+    /// 点「到站」：手动备份，播下一站到站音频，然后当前站推进为该站。
+    /// 没上传音频只提示，不推进状态。
+    private func playArrival() {
+        guard store.currentStation != nil else {
+            driveAlert = "还没有站点，先去「站点」里添加。"
+            return
+        }
+        guard let next = store.nextStation else {
+            driveAlert = "已到终点，点返程切换方向。"
+            return
+        }
+        guard let audio = store.uploadedAudio(station: next, kind: .arrival) else {
+            driveAlert = "\(next.name)站还没上传到站音频，去「站点」里给它上传。"
+            return
+        }
+        guard store.audioFileExists(audio) else {
+            driveAlert = "\(next.name)站的到站音频文件不在手机里了，去「站点」里重新上传。"
+            return
+        }
+        store.autoNotice = nil
+        let played = engine.play(
+            title: "\(store.direction.title) · 快到\(next.name)",
+            tag: .arrival,
+            fileURL: store.fileURL(for: audio))
+        if played {
+            store.advanceToNextStation()
+            refreshRegionMonitoring()
+        }
+    }
+
+    // MARK: 上一站 / 下一站手动纠正（小按钮）
 
     private var stationSwitchRow: some View {
         HStack(spacing: 14) {
             Button {
                 store.moveCurrent(by: -1)
+                refreshRegionMonitoring()
             } label: {
-                Label("上一站", systemImage: "chevron.left")
-                    .font(.title3.bold())
+                Label("纠正：上一站", systemImage: "chevron.left")
+                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 12)
             }
             .buttonStyle(.bordered)
             .disabled(store.stations.isEmpty)
 
             Button {
                 store.moveCurrent(by: 1)
+                refreshRegionMonitoring()
             } label: {
                 HStack {
-                    Text("下一站")
+                    Text("纠正：下一站")
                     Image(systemName: "chevron.right")
                 }
-                .font(.title3.bold())
+                .font(.headline)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
+                .padding(.vertical, 12)
             }
             .buttonStyle(.bordered)
             .disabled(store.stations.isEmpty)
         }
     }
 
-    // MARK: 自动播报开关
+    // MARK: 自动播报开关 + 状态区
 
     private var autoAnnounceCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Toggle(isOn: Binding(
                 get: { store.settings.autoAnnounceEnabled },
                 set: { newValue in
@@ -340,14 +495,16 @@ struct DriveView: View {
                             locationManager.requestWhenInUse()
                         }
                         locationManager.start()
+                        store.resetAutoTracking()
                     }
+                    refreshRegionMonitoring()
                 }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("定位自动播报")
                         .font(.title3.bold())
                     Text(store.settings.autoAnnounceEnabled
-                         ? "已开启：进入站点范围自动播到站"
+                         ? "已开启：快到下一站自动播到站音频"
                          : "已关闭：只手动点按钮播报")
                         .font(.subheadline)
                         .foregroundStyle(store.settings.autoAnnounceEnabled ? Color.green : Color.secondary)
@@ -355,9 +512,176 @@ struct DriveView: View {
             }
             .tint(.green)
             .scaleEffect(1.05, anchor: .leading)
+
+            Toggle(isOn: Binding(
+                get: { store.settings.autoDepartureBroadcastEnabled },
+                set: { newValue in
+                    store.settings.autoDepartureBroadcastEnabled = newValue
+                    store.resetDepartureTracking()
+                    if newValue {
+                        if locationManager.authorizationStatus == .notDetermined {
+                            locationManager.requestWhenInUse()
+                        }
+                        locationManager.start()
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动发车播报")
+                        .font(.title3.bold())
+                    Text(store.settings.autoDepartureBroadcastEnabled
+                         ? "已开启：车辆起步后自动播报下一站"
+                         : "已关闭：发车要手动点按钮")
+                        .font(.subheadline)
+                        .foregroundStyle(store.settings.autoDepartureBroadcastEnabled ? Color.green : Color.secondary)
+                }
+            }
+            .tint(.green)
+            .scaleEffect(1.05, anchor: .leading)
+
+            Toggle(isOn: Binding(
+                get: { store.settings.autoDirectionSwitchEnabled },
+                set: { newValue in
+                    store.settings.autoDirectionSwitchEnabled = newValue
+                    if !newValue {
+                        store.clearPendingTerminusSwitch()
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("到终点自动切换返程")
+                        .font(.title3.bold())
+                    Text(store.settings.autoDirectionSwitchEnabled
+                         ? "已开启：终点播完停稳后自动切方向"
+                         : "已关闭：到终点手动点返程")
+                        .font(.subheadline)
+                        .foregroundStyle(store.settings.autoDirectionSwitchEnabled ? Color.green : Color.secondary)
+                }
+            }
+            .tint(.green)
+            .scaleEffect(1.05, anchor: .leading)
+
+            if store.settings.autoAnnounceEnabled || store.settings.autoDepartureBroadcastEnabled {
+                Divider()
+                autoStatusRows
+            }
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var autoStatusRows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(autoTriggerText)
+                .font(.headline)
+                .foregroundStyle(autoTriggerColor)
+            Text(autoDepartureText)
+                .font(.headline)
+                .foregroundStyle(autoDepartureColor)
+            Text(terminusSwitchText)
+                .font(.headline)
+                .foregroundStyle(terminusSwitchColor)
+            HStack(spacing: 16) {
+                Label("定位权限：\(locationManager.permissionText)", systemImage: "location")
+                if let speed = locationManager.speedKmh {
+                    Label(String(format: "%.0f km/h", speed), systemImage: "speedometer")
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(locationManager.isDenied ? Color.red : Color.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            Label("距下一站：\(distanceToNextText)", systemImage: "mappin.and.ellipse")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if let error = locationManager.locationError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            Text("行车时保持 App 打开或在后台，不要手动划掉 App，划掉后无法自动播报。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var autoTriggerText: String {
+        if !store.settings.autoAnnounceEnabled {
+            return "快到站自动播报已关：到站手动点「到站」"
+        }
+        if locationManager.isDenied {
+            return "定位权限已关闭，自动播报用不了"
+        }
+        guard let next = store.nextStation else {
+            return store.currentStation == nil
+                ? "还没有站点，无法自动播报"
+                : "已到终点，点返程后自动盯下一站"
+        }
+        guard next.hasLocation else {
+            return "下一站 \(next.name) 未设位置，无法自动播报"
+        }
+        if locationManager.location == nil {
+            return "等待定位…"
+        }
+        if store.autoArmed {
+            return "已武装：进入 \(next.name) \(Int(next.radius)) 米内自动播报"
+        }
+        return "未武装：发车后（或离开本站范围后）进入 \(next.name) \(Int(next.radius)) 米内自动播报"
+    }
+
+    private var autoTriggerColor: Color {
+        if !store.settings.autoAnnounceEnabled { return Color.secondary }
+        if locationManager.isDenied { return Color.red }
+        if let next = store.nextStation, !next.hasLocation { return Color.red }
+        if store.autoArmed { return Color.green }
+        return Color.secondary
+    }
+
+    private var autoDepartureText: String {
+        guard store.settings.autoDepartureBroadcastEnabled else {
+            return "自动发车已关：起步后手动点「发车」"
+        }
+        if locationManager.isDenied {
+            return "自动发车：定位权限已关闭，检测不了起步"
+        }
+        guard let current = store.currentStation, let next = store.nextStation else {
+            return store.currentStation == nil
+                ? "自动发车：还没有站点"
+                : "自动发车：已到终点，点返程后起步自动播报"
+        }
+        if store.enRoute {
+            return "已自动发车，前往\(next.name)"
+        }
+        if !current.hasLocation {
+            return "自动发车已开：\(current.name)未设位置，只靠车速判定，给它设位置后更准"
+        }
+        return "自动发车已开：车辆起步后自动播报下一站\(next.name)"
+    }
+
+    private var terminusSwitchText: String {
+        guard store.settings.autoDirectionSwitchEnabled else {
+            return "终点自动切换已关：到终点手动点\(store.direction.opposite.title)"
+        }
+        if store.isWaitingTerminusSwitch {
+            return "已到终点：播完停稳后自动切换\(store.direction.opposite.title)"
+        }
+        return "终点自动切换已开：到终点播完停稳后自动切\(store.direction.opposite.title)"
+    }
+
+    private var terminusSwitchColor: Color {
+        if !store.settings.autoDirectionSwitchEnabled { return Color.secondary }
+        if store.isWaitingTerminusSwitch { return Color.green }
+        return Color.secondary
+    }
+
+    private var autoDepartureColor: Color {
+        if !store.settings.autoDepartureBroadcastEnabled { return Color.secondary }
+        if locationManager.isDenied { return Color.red }
+        if store.enRoute { return Color.green }
+        if let current = store.currentStation, !current.hasLocation, store.nextStation != nil {
+            return Color.orange
+        }
+        return Color.secondary
     }
 
     // MARK: 定位权限提示
@@ -369,7 +693,7 @@ struct DriveView: View {
                 Label("定位权限已关闭，自动播报和距离显示用不了。", systemImage: "location.slash.fill")
                     .font(.subheadline.bold())
                     .foregroundStyle(.red)
-                Text("请到 iPhone「设置 → 公交播报 → 位置」里改成「始终」或「使用 App 期间」。")
+                Text("请到 iPhone「设置 → 公交播报 → 位置」里改成「始终」。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button("去系统设置") {
@@ -382,15 +706,16 @@ struct DriveView: View {
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
         } else if locationManager.authorizationStatus == .authorizedWhenInUse {
             VStack(alignment: .leading, spacing: 10) {
-                Label("现在是「使用 App 期间」定位，切到后台或锁屏后自动播报可能停。", systemImage: "location.fill")
-                    .font(.subheadline)
-                Text("建议改成「始终允许」，放在车上锁屏也能自动播报。")
+                Label("现在是「使用 App 期间」定位，锁屏或切后台后自动播报会停。", systemImage: "location.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+                Text("改成「始终允许」后，锁屏、后台也能快到站自动播报。App 被手动划掉后仍然无法自动播报，行车时不要划掉。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button("请求「始终允许」") {
                     locationManager.requestAlways()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)

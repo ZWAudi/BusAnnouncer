@@ -18,7 +18,7 @@ struct StationListView: View {
                         .foregroundStyle(.secondary)
                     Text("还没有站点")
                         .font(.title3.bold())
-                    Text("添加站点后，可以给每站设置去程/返程专属播报音频，\n开启定位自动播报后，进站会自动播。")
+                    Text("按去程行车顺序添加站点：设好地图位置，\n上传每站的发车、到站音频。返程站序自动反转。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -49,10 +49,13 @@ struct StationListView: View {
                             if let currentID = store.settings.currentStationID,
                                removedIDs.contains(currentID) {
                                 store.settings.currentStationID = store.stations.first?.id
+                                store.settings.enRoute = false
                             }
+                            store.resetAutoTracking()
                         }
                         .onMove { source, destination in
                             store.stations.move(fromOffsets: source, toOffset: destination)
+                            store.resetAutoTracking()
                         }
                     } footer: {
                         Text("这里按去程顺序排序编辑，返程站序自动反转，不用再排一遍。点「编辑」后可拖动或删除；左滑也能删除。")
@@ -83,57 +86,41 @@ struct StationListView: View {
     }
 
     private func stationRow(_ station: Station) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(station.name.isEmpty ? "未命名站点" : station.name)
-                        .font(.headline)
-                    if store.currentStation?.id == station.id {
-                        Text("当前站")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.green)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(station.name.isEmpty ? "未命名站点" : station.name)
+                    .font(.headline)
+                if store.currentStation?.id == station.id {
+                    badge(text: "当前站", color: .green)
                 }
-                Text(station.hasLocation
-                     ? "触发半径 \(Int(station.radius)) 米"
-                     : "未设置位置（只能手动播报）")
-                    .font(.subheadline)
-                    .foregroundStyle(station.hasLocation ? Color.secondary : Color.orange)
-                HStack(spacing: 6) {
-                    audioBadge(title: "去程到站", audio: station.arrivalAudio)
-                    audioBadge(title: "去程发车", audio: station.departureAudio)
-                }
-                HStack(spacing: 6) {
-                    audioBadge(title: "返程到站", audio: station.returnArrivalAudio)
-                    audioBadge(title: "返程发车", audio: station.returnDepartureAudio)
+                if store.nextStation?.id == station.id {
+                    badge(text: "下一站", color: .blue)
                 }
             }
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { station.isEnabled },
-                set: { newValue in
-                    if let idx = store.stations.firstIndex(where: { $0.id == station.id }) {
-                        store.stations[idx].isEnabled = newValue
-                    }
-                }
-            ))
-            .labelsHidden()
-            .tint(.green)
-            .buttonStyle(.borderless)
+            if station.hasLocation {
+                Text("位置已设 · 触发半径 \(Int(station.radius)) 米")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("未设位置，快到站自动播报用不了")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.red)
+            }
+            Text("音频已上传 \(station.uploadedAudioCount)/4"
+                 + (station.uploadedAudioCount < 4 ? "（去程发车/到站、返程发车/到站）" : "，齐了"))
+                .font(.subheadline)
+                .foregroundStyle(station.uploadedAudioCount == 4 ? Color.green : Color.orange)
         }
         .padding(.vertical, 4)
     }
 
-    private func audioBadge(title: String, audio: AnnouncementAudio?) -> some View {
-        Text(audio == nil ? "\(title)：默认" : "\(title)：专属")
-            .font(.caption)
+    private func badge(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption.bold())
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background((audio == nil ? Color.gray : Color.blue).opacity(0.15), in: Capsule())
-            .foregroundStyle(audio == nil ? Color.secondary : Color.blue)
+            .background(color.opacity(0.18), in: Capsule())
+            .foregroundStyle(color)
     }
 }
 
@@ -147,6 +134,7 @@ struct StationEditView: View {
     @State private var draft: Station
     private let isNew: Bool
     @State private var showNameAlert = false
+    @State private var copyNotice: String?
 
     init(station: Station, isNew: Bool) {
         _draft = State(initialValue: station)
@@ -156,99 +144,14 @@ struct StationEditView: View {
     var body: some View {
         Form {
             Section("站名") {
-                TextField("比如：火车站", text: $draft.name)
+                TextField("比如：嘉和路站", text: $draft.name)
                     .font(.title3)
-                Toggle("启用这个站点（自动播报）", isOn: $draft.isEnabled)
-                    .tint(.green)
             }
 
-            Section {
-                if let coordinate = draft.coordinate {
-                    LabeledContent("位置", value: String(
-                        format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
-                } else {
-                    Text("还没有设置位置，自动播报不会触发这个站。")
-                        .foregroundStyle(.orange)
-                }
-                Button {
-                    useCurrentLocation()
-                } label: {
-                    Label("用当前位置", systemImage: "location.fill")
-                }
-                NavigationLink {
-                    MapPickerView(coordinate: coordinateBinding,
-                                  radius: draft.radius,
-                                  initialCenter: locationManager.location?.coordinate)
-                        .overlay(alignment: .top) {
-                            Text("点一下地图放图钉，蓝圈是触发范围")
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(.regularMaterial, in: Capsule())
-                                .padding(.top, 12)
-                        }
-                        .navigationTitle("地图选点")
-                        .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    Label("在地图上选点", systemImage: "map")
-                }
-                if draft.hasLocation {
-                    Button(role: .destructive) {
-                        draft.latitude = nil
-                        draft.longitude = nil
-                    } label: {
-                        Label("清除位置", systemImage: "location.slash")
-                    }
-                }
-            } header: {
-                Text("站点位置")
-            } footer: {
-                Text("到站停车的位置最准。也可以在地图上点一下放图钉，蓝圈就是触发范围。")
-            }
-
-            Section {
-                HStack {
-                    Text("触发半径")
-                    Spacer()
-                    Text("\(Int(draft.radius)) 米")
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $draft.radius, in: 50...1000, step: 10)
-            } header: {
-                Text("自动播报范围")
-            } footer: {
-                Text("车进入这个范围就自动播到站。站距近就调小一点，站距远可以调大。")
-            }
-
-            Section {
-                stationAudioLink(title: "去程到站音频", kind: .arrival, direction: .outbound,
-                                 audio: Binding(get: { draft.arrivalAudio },
-                                                set: { draft.arrivalAudio = $0 }),
-                                 clearTitle: "清除专属音频（改用去程全局默认）")
-                stationAudioLink(title: "去程发车音频", kind: .departure, direction: .outbound,
-                                 audio: Binding(get: { draft.departureAudio },
-                                                set: { draft.departureAudio = $0 }),
-                                 clearTitle: "清除专属音频（改用去程全局默认）")
-            } header: {
-                Text("去程音频")
-            } footer: {
-                Text("不设置就用「设置」里的去程全局默认音频。每处都可以导入文件、录音或输入文字朗读。")
-            }
-
-            Section {
-                stationAudioLink(title: "返程到站音频", kind: .arrival, direction: .inbound,
-                                 audio: Binding(get: { draft.returnArrivalAudio },
-                                                set: { draft.returnArrivalAudio = $0 }),
-                                 clearTitle: "清除专属音频（改用返程全局默认）")
-                stationAudioLink(title: "返程发车音频", kind: .departure, direction: .inbound,
-                                 audio: Binding(get: { draft.returnDepartureAudio },
-                                                set: { draft.returnDepartureAudio = $0 }),
-                                 clearTitle: "清除专属音频（改用返程全局默认）")
-            } header: {
-                Text("返程音频")
-            } footer: {
-                Text("返程时站序自动反转，这一组是返程经过本站时播的。不设置就用「设置」里的返程全局默认音频。")
-            }
+            locationSection
+            radiusSection
+            outboundAudioSection
+            inboundAudioSection
 
             if !isNew {
                 Section {
@@ -276,26 +179,184 @@ struct StationEditView: View {
         .alert("请先填站名", isPresented: $showNameAlert) {
             Button("知道了", role: .cancel) {}
         }
+        .alert("提示", isPresented: Binding(
+            get: { copyNotice != nil },
+            set: { if !$0 { copyNotice = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(copyNotice ?? "")
+        }
     }
 
+    // MARK: 位置
 
-    /// 一处站点专属音频的编辑入口（拆出来减轻 Form 的类型检查负担）。
-    private func stationAudioLink(title: String, kind: AnnouncementKind,
-                                  direction: RouteDirection,
-                                  audio: Binding<AnnouncementAudio?>,
-                                  clearTitle: String) -> some View {
+    private var locationSection: some View {
+        Section {
+            if let coordinate = draft.coordinate {
+                LabeledContent("位置", value: String(
+                    format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
+            } else {
+                Text("未设位置，快到站自动播报用不了。")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+            }
+            Button {
+                useCurrentLocation()
+            } label: {
+                Label("用当前位置", systemImage: "location.fill")
+            }
+            NavigationLink {
+                MapPickerView(coordinate: coordinateBinding,
+                              radius: draft.radius,
+                              initialCenter: locationManager.location?.coordinate)
+                    .overlay(alignment: .top) {
+                        Text("点一下地图放图钉，蓝圈是触发范围")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.top, 12)
+                    }
+                    .navigationTitle("地图选点")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                Label("在地图上选点", systemImage: "map")
+            }
+            if draft.hasLocation {
+                Button(role: .destructive) {
+                    draft.latitude = nil
+                    draft.longitude = nil
+                } label: {
+                    Label("清除位置", systemImage: "location.slash")
+                }
+            }
+        } header: {
+            Text("站点位置（快到站自动播报靠它）")
+        } footer: {
+            Text("车到站停车时点「用当前位置」最准；也可以在地图上点一下放图钉，蓝圈就是触发范围。")
+        }
+    }
+
+    private var radiusSection: some View {
+        Section {
+            HStack {
+                Text("触发半径")
+                Spacer()
+                Text("\(Int(draft.radius)) 米")
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $draft.radius, in: 50...1000, step: 10)
+        } header: {
+            Text("快到站自动播报范围")
+        } footer: {
+            Text("车进入这个范围就自动播到站音频。默认 300 米是提前量；站距近就调小，车速快、站距远可以调大。")
+        }
+    }
+
+    // MARK: 音频（四处上传，分组标注清楚）
+
+    private var outboundAudioSection: some View {
+        Section {
+            stationAudioLink(
+                title: "去程·从本站发车时播（报下一站）",
+                audio: Binding(get: { draft.departureAudio },
+                               set: { draft.departureAudio = $0 }))
+            stationAudioLink(
+                title: "去程·快到本站时播",
+                audio: Binding(get: { draft.arrivalAudio },
+                               set: { draft.arrivalAudio = $0 }))
+            if isOutboundTerminus {
+                Text("本站是去程终点站，上面这段「快到本站时播」就是终点站自动播报的音频（比如「终点站到了」），播完停稳后会自动切换返程。")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("去程音频（上传文件）")
+        } footer: {
+            Text("发车音频就是在本站点「发车」时播的那段，内容一般是报下一站；到站音频是快到本站时自动播的那段。没上传的播报时会提示，不会出声。")
+        }
+    }
+
+    private var inboundAudioSection: some View {
+        Section {
+            stationAudioLink(
+                title: "返程·从本站发车时播（报下一站）",
+                audio: Binding(get: { draft.returnDepartureAudio },
+                               set: { draft.returnDepartureAudio = $0 }))
+            stationAudioLink(
+                title: "返程·快到本站时播",
+                audio: Binding(get: { draft.returnArrivalAudio },
+                               set: { draft.returnArrivalAudio = $0 }))
+            if isInboundTerminus {
+                Text("本站是返程终点站，上面这段「快到本站时播」就是终点站自动播报的音频（比如「终点站到了」），播完停稳后会自动切换去程。")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+            }
+            Button {
+                copyOutboundToInbound()
+            } label: {
+                Label("把去程音频复制到返程", systemImage: "doc.on.doc")
+            }
+            .disabled(draft.departureAudio?.isSet != true && draft.arrivalAudio?.isSet != true)
+        } header: {
+            Text("返程音频（上传文件）")
+        } footer: {
+            Text("返程站序自动反转，这一组是返程时播的。到站音频两方向常一样，可以先一键复制过来，再单独替换不一样的。复制后记得点右上角「保存」。")
+        }
+    }
+
+    /// 一处音频的编辑入口（拆出来减轻 Form 的类型检查负担）。
+    private func stationAudioLink(title: String,
+                                  audio: Binding<AnnouncementAudio?>) -> some View {
         NavigationLink {
-            AudioEditorView(
-                title: title,
-                audio: audio,
-                defaultTemplate: kind.defaultTemplate,
-                previewStationName: draft.name.isEmpty ? "本站" : draft.name,
-                previewNextName: nextStationName(direction: direction),
-                clearTitle: clearTitle
-            )
+            AudioEditorView(title: title, audio: audio)
         } label: {
             audioRow(title: title, audio: audio.wrappedValue)
         }
+    }
+
+    private func audioRow(title: String, audio: AnnouncementAudio?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+            if let audio, audio.isSet {
+                Text("已上传：\(audio.displayName)")
+                    .font(.subheadline)
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+            } else {
+                Text("未上传")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// 本站是不是去程最后一站（终点）。新站点保存后会排在最后，也算。
+    private var isOutboundTerminus: Bool {
+        if isNew { return true }
+        return store.stations.last?.id == draft.id
+    }
+
+    /// 本站是不是返程最后一站（列表第一站，返程走回来时的终点）。
+    private var isInboundTerminus: Bool {
+        if isNew { return store.stations.isEmpty }
+        return store.stations.first?.id == draft.id
+    }
+
+    private func copyOutboundToInbound() {
+        var copied: [String] = []
+        if let departure = draft.departureAudio, departure.isSet {
+            draft.returnDepartureAudio = departure
+            copied.append("发车")
+        }
+        if let arrival = draft.arrivalAudio, arrival.isSet {
+            draft.returnArrivalAudio = arrival
+            copied.append("到站")
+        }
+        copyNotice = copied.isEmpty
+            ? "去程还没有上传音频，先上传再复制。"
+            : "已把去程\(copied.joined(separator: "和"))音频复制到返程，点右上角「保存」生效。"
     }
 
     private var coordinateBinding: Binding<CLLocationCoordinate2D?> {
@@ -306,21 +367,6 @@ struct StationEditView: View {
                 draft.longitude = newValue?.longitude
             }
         )
-    }
-
-    /// 试听文案里 {下一站} 的预览名，按对应方向的下一站。
-    private func nextStationName(direction: RouteDirection) -> String {
-        store.stationAfter(draft, direction: direction)?.name ?? "终点站"
-    }
-
-    private func audioRow(title: String, audio: AnnouncementAudio?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-            Text(audio?.summary ?? "使用全局默认")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
     }
 
     private func useCurrentLocation() {
@@ -348,6 +394,7 @@ struct StationEditView: View {
         } else if let idx = store.stations.firstIndex(where: { $0.id == draft.id }) {
             store.stations[idx] = draft
         }
+        store.resetAutoTracking()
         dismiss()
     }
 }

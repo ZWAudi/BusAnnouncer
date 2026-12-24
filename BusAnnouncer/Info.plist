@@ -26,8 +26,6 @@
 	<string>公交播报需要定位，才能在车辆接近站点时自动播报到站，并显示距下一站的距离。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>公交播报需要始终定位，这样锁屏或切到后台时，车辆接近站点也能自动播报到站。</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>公交播报需要麦克风，才能录制你自己的到站和发车播报音频。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

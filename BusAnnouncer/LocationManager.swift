@@ -2,25 +2,36 @@ import Combine
 import Foundation
 import CoreLocation
 
-/// 持续定位：驾驶页显示速度/距离，自动播报靠每次定位更新判定是否进站。
+/// 定位：持续定位 + 区域监控双保险，服务「快到下一站自动播报」。
+/// - 持续定位：导航级精度、不设距离过滤、系统不自动暂停，车载场景尽量不断流。
+/// - 区域监控：只监控下一站一个 CLCircularRegion，锁屏/后台进入范围也能唤醒 App。
 /// 后台定位需要「始终允许」权限 + Info.plist 的 location 后台模式（已配置）。
+/// App 被司机手动划掉后系统不会再唤醒，自动播报无法工作（界面里已说明）。
 final class LocationManager: NSObject, ObservableObject {
     @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published private(set) var location: CLLocation?
     @Published private(set) var speedKmh: Double?
     @Published private(set) var locationError: String?
 
-    /// 每次拿到新定位时回调（主线程），由 App 入口接到自动播报判定。
+    /// 每次拿到精度合格的新定位时回调（主线程），由 App 入口接到自动播报判定。
+    /// 精度差于 200 米的定位点只更新界面显示，不进触发判定。
     var onUpdate: ((CLLocation) -> Void)?
+    /// 进入下一站监控区域时回调（站点 id）。
+    var onRegionEnter: ((UUID) -> Void)?
+    /// 离开下一站监控区域时回调（站点 id），用于防误报的「曾离开过」判定。
+    var onRegionExit: ((UUID) -> Void)?
 
     private let manager = CLLocationManager()
+    /// 当前希望监控的目标站（下一站）和自动播报开关，权限变化时据此重新挂监控。
+    private var desiredRegionStation: Station?
+    private var desiredRegionEnabled = false
 
     override init() {
         super.init()
         authorizationStatus = manager.authorizationStatus
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 5
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = kCLDistanceFilterNone
         manager.pausesLocationUpdatesAutomatically = false
         manager.activityType = .automotiveNavigation
         applyBackgroundSetting()
@@ -45,6 +56,17 @@ final class LocationManager: NSObject, ObservableObject {
         }
     }
 
+    /// 权限档位短文案，驾驶页自动播报状态区显示用。
+    var permissionText: String {
+        switch authorizationStatus {
+        case .authorizedAlways: return "始终允许"
+        case .authorizedWhenInUse: return "使用 App 期间"
+        case .denied, .restricted: return "已关闭"
+        case .notDetermined: return "未开启"
+        @unknown default: return "未知"
+        }
+    }
+
     func requestWhenInUse() {
         manager.requestWhenInUseAuthorization()
     }
@@ -58,6 +80,7 @@ final class LocationManager: NSObject, ObservableObject {
         guard isAuthorized else { return }
         applyBackgroundSetting()
         manager.startUpdatingLocation()
+        applyRegionMonitoring()
     }
 
     func stop() {
@@ -69,6 +92,39 @@ final class LocationManager: NSObject, ObservableObject {
         manager.allowsBackgroundLocationUpdates = authorizationStatus == .authorizedAlways
         manager.showsBackgroundLocationIndicator = authorizationStatus == .authorizedAlways
     }
+
+    // MARK: 区域监控（只盯下一站）
+
+    /// 目标站或开关变化时调用：把监控区域换成新的下一站。
+    /// identifier 用站点 id，回调时据此确认进的是不是当前目标站。
+    func updateMonitoredRegion(station: Station?, enabled: Bool) {
+        desiredRegionStation = station
+        desiredRegionEnabled = enabled
+        applyRegionMonitoring()
+    }
+
+    private func applyRegionMonitoring() {
+        // 先清掉本 App 之前挂的监控（只会有下一站一个）
+        for region in manager.monitoredRegions {
+            manager.stopMonitoring(for: region)
+        }
+        guard desiredRegionEnabled, isAuthorized,
+              CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self),
+              let station = desiredRegionStation,
+              let coordinate = station.coordinate else {
+            return
+        }
+        // 区域半径不能超过系统上限，站点半径最大 1000 米，这里再兜底夹一次
+        let radius = min(station.radius, manager.maximumRegionMonitoringDistance)
+        let region = CLCircularRegion(center: coordinate,
+                                      radius: radius,
+                                      identifier: station.id.uuidString)
+        region.notifyOnEntry = true
+        region.notifyOnExit = true
+        manager.startMonitoring(for: region)
+        // 立刻问一次当前在不在区域内，避免刚挂监控时车已在范围内却收不到进入事件
+        manager.requestState(for: region)
+    }
 }
 
 extension LocationManager: CLLocationManagerDelegate {
@@ -78,17 +134,46 @@ extension LocationManager: CLLocationManagerDelegate {
         if isAuthorized {
             locationError = nil
             start()
+        } else {
+            applyRegionMonitoring()
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let latest = locations.last else { return }
-        // 过滤明显过期的缓存定位
-        guard abs(latest.timestamp.timeIntervalSinceNow) < 30 else { return }
+        // 丢弃明显过期或无效的定位点
+        guard abs(latest.timestamp.timeIntervalSinceNow) <= 10 else { return }
+        guard latest.horizontalAccuracy >= 0 else { return }
         location = latest
         speedKmh = latest.speed >= 0 ? latest.speed * 3.6 : nil
         locationError = nil
+        // 精度太差的点不用于触发判定（隧道口漂移容易误报），只显示
+        guard latest.horizontalAccuracy <= 200 else { return }
         onUpdate?(latest)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
+        guard let id = UUID(uuidString: region.identifier) else { return }
+        onRegionEnter?(id)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
+        guard let id = UUID(uuidString: region.identifier) else { return }
+        onRegionExit?(id)
+    }
+
+    func locationManager(_ manager: CLLocationManager,
+                         didDetermineState state: CLRegionState,
+                         for region: CLRegion) {
+        // requestState 的结果：已经在区域内时等同一次进入事件，走同一套防误报判定
+        guard state == .inside, let id = UUID(uuidString: region.identifier) else { return }
+        onRegionEnter?(id)
+    }
+
+    func locationManager(_ manager: CLLocationManager,
+                         monitoringDidFailFor region: CLRegion?,
+                         withError error: Error) {
+        // 区域监控失败不打扰驾驶：持续定位判定还在，自动播报仍有一条路
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

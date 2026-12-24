@@ -8,24 +8,27 @@ enum PlaybackTag {
     case preview
 }
 
-/// 播报播放器：音频文件用 AVAudioPlayer，文字用 AVSpeechSynthesizer 中文朗读。
-/// 同一时间只播一段，不会重叠；再点同一按钮由界面层调用 stop()。
+/// 播报播放器：只播用户上传的音频文件（没有文字朗读）。
+/// 同一时间只播一段，不会重叠；自动到站播报撞上正在播放的手动播报时，
+/// 排队等当前播完再播，不打断、也不丢弃。
 final class AudioEngine: NSObject, ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var playingTag: PlaybackTag?
     @Published private(set) var playingTitle = ""
-    @Published private(set) var progress: Double = 0   // 文件播放进度 0–1，朗读时为 0
+    @Published private(set) var progress: Double = 0   // 播放进度 0–1
     @Published private(set) var routeName = "iPhone 扬声器"
     @Published private(set) var routeIsBluetooth = false
     @Published var lastError: String?
+    /// 一段音频自然播完且没有排队待播时回调（终点自动切换判定用）。
+    var onPlaybackFinished: (() -> Void)?
 
     private var player: AVAudioPlayer?
-    private let synthesizer = AVSpeechSynthesizer()
     private var progressTimer: Timer?
+    /// 排队等播的一段（自动到站播报专用，只留最新一段）。
+    private var pending: (title: String, tag: PlaybackTag, fileURL: URL)?
 
     override init() {
         super.init()
-        synthesizer.delegate = self
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleRouteChange),
@@ -76,58 +79,64 @@ final class AudioEngine: NSObject, ObservableObject {
 
     // MARK: 播放 / 停止
 
-    /// 播放一段播报。文件播不出来时自动改用 spokenText 朗读兜底，保证有声音。
-    func play(title: String, tag: PlaybackTag, audio: AnnouncementAudio,
-              spokenText: String, fileURL: URL?, speechRate: Double) {
-        stop()
-        configureSession()
-        playingTitle = title
-        playingTag = tag
-        progress = 0
-
-        if audio.kind == .file, let fileURL,
-           FileManager.default.fileExists(atPath: fileURL.path) {
-            do {
-                let newPlayer = try AVAudioPlayer(contentsOf: fileURL)
-                newPlayer.delegate = self
-                newPlayer.volume = 1.0
-                newPlayer.prepareToPlay()
-                player = newPlayer
-                isPlaying = true
-                newPlayer.play()
-                startProgressTimer()
-                return
-            } catch {
-                // 落到下面的朗读兜底
-            }
-        }
-        speak(text: spokenText, speechRate: speechRate)
+    /// 立即播放一段上传的音频（手动点按钮、试听用），会停掉正在播的和排队的。
+    /// 文件不存在或播不出来时返回 false 并给出提示，绝不合成语音兜底。
+    @discardableResult
+    func play(title: String, tag: PlaybackTag, fileURL: URL) -> Bool {
+        pending = nil
+        return startPlayback(title: title, tag: tag, fileURL: fileURL)
     }
 
-    private func speak(text: String, speechRate: Double) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            finishPlayback()
+    /// 自动到站播报用：正在播别的就排队，等当前播完自动接着播。
+    func playOrQueue(title: String, tag: PlaybackTag, fileURL: URL) {
+        if isPlaying {
+            pending = (title: title, tag: tag, fileURL: fileURL)
             return
         }
-        let utterance = AVSpeechUtterance(string: trimmed)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = Float(min(max(speechRate, 0.3), 0.7))
-        utterance.pitchMultiplier = 1.0
-        utterance.volume = 1.0
-        isPlaying = true
-        synthesizer.speak(utterance)
+        startPlayback(title: title, tag: tag, fileURL: fileURL)
     }
 
+    @discardableResult
+    private func startPlayback(title: String, tag: PlaybackTag, fileURL: URL) -> Bool {
+        stopCurrentPlayer()
+        configureSession()
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            lastError = "这段音频文件不在手机里了，请到「站点」里重新上传。"
+            finishPlayback()
+            return false
+        }
+        do {
+            let newPlayer = try AVAudioPlayer(contentsOf: fileURL)
+            newPlayer.delegate = self
+            newPlayer.volume = 1.0
+            newPlayer.prepareToPlay()
+            player = newPlayer
+            playingTitle = title
+            playingTag = tag
+            progress = 0
+            isPlaying = true
+            newPlayer.play()
+            startProgressTimer()
+            return true
+        } catch {
+            lastError = "这段音频文件播放失败，请换一个文件重新上传。"
+            finishPlayback()
+            return false
+        }
+    }
+
+    /// 全部停止，包括排队待播的自动播报（司机手动干预优先）。
     func stop() {
+        pending = nil
+        stopCurrentPlayer()
+        finishPlayback()
+    }
+
+    private func stopCurrentPlayer() {
         progressTimer?.invalidate()
         progressTimer = nil
         player?.stop()
         player = nil
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        finishPlayback()
     }
 
     private func finishPlayback() {
@@ -135,6 +144,16 @@ final class AudioEngine: NSObject, ObservableObject {
         playingTag = nil
         playingTitle = ""
         progress = 0
+    }
+
+    /// 当前一段自然播完后，若有排队的自动播报，接着播它。
+    private func playPendingIfAny() {
+        guard let next = pending else {
+            finishPlayback()
+            return
+        }
+        pending = nil
+        startPlayback(title: next.title, tag: next.tag, fileURL: next.fileURL)
     }
 
     private func startProgressTimer() {
@@ -155,31 +174,19 @@ extension AudioEngine: AVAudioPlayerDelegate {
             self.progressTimer?.invalidate()
             self.progressTimer = nil
             self.player = nil
-            self.finishPlayback()
+            self.playPendingIfAny()
+            if !self.isPlaying {
+                self.onPlaybackFinished?()
+            }
         }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.player === player else { return }
-            self.lastError = "这段音频文件播放失败，请换一个文件或改用文字朗读。"
-            self.stop()
-        }
-    }
-}
-
-extension AudioEngine: AVSpeechSynthesizerDelegate {
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.synthesizer.isSpeaking else { return }
-            self.finishPlayback()
-        }
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.synthesizer.isSpeaking, self.player == nil else { return }
-            self.finishPlayback()
+            self.lastError = "这段音频文件播放失败，请换一个文件重新上传。"
+            self.stopCurrentPlayer()
+            self.playPendingIfAny()
         }
     }
 }
