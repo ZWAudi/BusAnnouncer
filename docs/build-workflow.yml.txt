@@ -1,0 +1,58 @@
+# GitHub Actions 云端编译「公交播报」未签名 IPA
+# 用法：在 GitHub 仓库里新建文件 .github/workflows/build.yml，
+# 把本文件内容全部粘贴进去并提交（workflow 文件只能由仓库主人手动提交）。
+# 之后每次推送到 main 都会自动编译，也可以在 Actions 页面手动运行。
+
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: python3 Tools/generate_icon.py
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project BusAnnouncer.xcodeproj \
+            -scheme BusAnnouncer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "App: $APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r BusAnnouncer-unsigned.ipa Payload
+          ls -lh BusAnnouncer-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BusAnnouncer-unsigned-ipa
+          path: BusAnnouncer-unsigned.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 公交播报 build ${{ github.run_number }}
+          files: BusAnnouncer-unsigned.ipa
