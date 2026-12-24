@@ -109,7 +109,7 @@ struct DriveView: View {
         VStack(spacing: 8) {
             Text("当前站（\(store.direction.title)）")
                 .font(.subheadline.bold())
-                .foregroundStyle(store.direction == .outbound ? .indigo : .orange)
+                .foregroundStyle(store.direction == .outbound ? Color.indigo : Color.orange)
             Text(store.currentStation?.name ?? "未设置站点")
                 .font(.system(size: 44, weight: .bold))
                 .lineLimit(1)
@@ -131,7 +131,7 @@ struct DriveView: View {
                 }
             }
             .font(.subheadline)
-            .foregroundStyle(locationManager.isDenied ? .red : .secondary)
+            .foregroundStyle(locationManager.isDenied ? Color.red : Color.secondary)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
 
@@ -350,7 +350,7 @@ struct DriveView: View {
                          ? "已开启：进入站点范围自动播到站"
                          : "已关闭：只手动点按钮播报")
                         .font(.subheadline)
-                        .foregroundStyle(store.settings.autoAnnounceEnabled ? .green : .secondary)
+                        .foregroundStyle(store.settings.autoAnnounceEnabled ? Color.green : Color.secondary)
                 }
             }
             .tint(.green)

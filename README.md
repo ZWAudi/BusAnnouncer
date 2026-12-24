@@ -77,7 +77,7 @@
    `docs/build-workflow.yml.txt` 的内容全部粘贴进去并提交
    （workflow 文件只能由仓库主人手动提交，推送代码的人代不了）。
 4. 提交 workflow 后会自动触发编译；也可以到仓库 Actions 页面手动运行
-   `Build unsigned IPA`。构建机用 `macos-15-intel`（和报销记账一样，
+   `Build unsigned IPA`。构建机用 `macos-26-intel`（和报销记账一样，
    Apple 芯片机器排队久，Intel 机器约 2 分钟编完）。
 5. 编译完成后，在仓库 Releases 里下载 `BusAnnouncer-unsigned.ipa`
    （或在 Actions 运行记录里下载 `BusAnnouncer-unsigned-ipa` 产物），

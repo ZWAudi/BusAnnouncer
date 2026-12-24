@@ -15,30 +15,8 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                NavigationLink {
-                    AudioEditorView(
-                        title: "去程默认到站音频",
-                        audio: globalAudioBinding(direction: .outbound, kind: .arrival),
-                        defaultTemplate: AnnouncementKind.arrival.defaultTemplate,
-                        previewStationName: store.currentStation?.name ?? "火车站",
-                        previewNextName: previewNextName(direction: .outbound),
-                        clearTitle: "恢复内置默认文案"
-                    )
-                } label: {
-                    audioRow(title: "去程默认到站音频", audio: store.settings.globalArrivalAudio)
-                }
-                NavigationLink {
-                    AudioEditorView(
-                        title: "去程默认发车音频",
-                        audio: globalAudioBinding(direction: .outbound, kind: .departure),
-                        defaultTemplate: AnnouncementKind.departure.defaultTemplate,
-                        previewStationName: store.currentStation?.name ?? "火车站",
-                        previewNextName: previewNextName(direction: .outbound),
-                        clearTitle: "恢复内置默认文案"
-                    )
-                } label: {
-                    audioRow(title: "去程默认发车音频", audio: store.settings.globalDepartureAudio)
-                }
+                globalAudioLink(title: "去程默认到站音频", direction: .outbound, kind: .arrival)
+                globalAudioLink(title: "去程默认发车音频", direction: .outbound, kind: .departure)
             } header: {
                 Text("全局默认音频（去程）")
             } footer: {
@@ -46,30 +24,8 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink {
-                    AudioEditorView(
-                        title: "返程默认到站音频",
-                        audio: globalAudioBinding(direction: .inbound, kind: .arrival),
-                        defaultTemplate: AnnouncementKind.arrival.defaultTemplate,
-                        previewStationName: store.currentStation?.name ?? "火车站",
-                        previewNextName: previewNextName(direction: .inbound),
-                        clearTitle: "恢复内置默认文案"
-                    )
-                } label: {
-                    audioRow(title: "返程默认到站音频", audio: store.settings.globalReturnArrivalAudio)
-                }
-                NavigationLink {
-                    AudioEditorView(
-                        title: "返程默认发车音频",
-                        audio: globalAudioBinding(direction: .inbound, kind: .departure),
-                        defaultTemplate: AnnouncementKind.departure.defaultTemplate,
-                        previewStationName: store.currentStation?.name ?? "火车站",
-                        previewNextName: previewNextName(direction: .inbound),
-                        clearTitle: "恢复内置默认文案"
-                    )
-                } label: {
-                    audioRow(title: "返程默认发车音频", audio: store.settings.globalReturnDepartureAudio)
-                }
+                globalAudioLink(title: "返程默认到站音频", direction: .inbound, kind: .arrival)
+                globalAudioLink(title: "返程默认发车音频", direction: .inbound, kind: .departure)
             } header: {
                 Text("全局默认音频（返程）")
             } footer: {
@@ -177,6 +133,24 @@ struct SettingsView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
+        }
+    }
+
+
+    /// 一处全局默认音频的编辑入口（拆出来减轻 Form 的类型检查负担）。
+    private func globalAudioLink(title: String, direction: RouteDirection,
+                                 kind: AnnouncementKind) -> some View {
+        NavigationLink {
+            AudioEditorView(
+                title: title,
+                audio: globalAudioBinding(direction: direction, kind: kind),
+                defaultTemplate: kind.defaultTemplate,
+                previewStationName: store.currentStation?.name ?? "火车站",
+                previewNextName: previewNextName(direction: direction),
+                clearTitle: "恢复内置默认文案"
+            )
+        } label: {
+            audioRow(title: title, audio: store.settings.globalAudio(direction: direction, kind: kind))
         }
     }
 

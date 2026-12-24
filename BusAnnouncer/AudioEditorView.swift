@@ -229,7 +229,7 @@ struct AudioEditorView: View {
 
     private func startRecording() {
         engine.stop()
-        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+        AVAudioApplication.requestRecordPermission { granted in
             DispatchQueue.main.async {
                 guard granted else {
                     alertMessage = "麦克风权限没开，请到 iPhone「设置 → 公交播报 → 麦克风」里打开。"

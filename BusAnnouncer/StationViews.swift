@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import UIKit
 
 // MARK: - 站点列表
 
@@ -100,7 +101,7 @@ struct StationListView: View {
                      ? "触发半径 \(Int(station.radius)) 米"
                      : "未设置位置（只能手动播报）")
                     .font(.subheadline)
-                    .foregroundStyle(station.hasLocation ? .secondary : .orange)
+                    .foregroundStyle(station.hasLocation ? Color.secondary : Color.orange)
                 HStack(spacing: 6) {
                     audioBadge(title: "去程到站", audio: station.arrivalAudio)
                     audioBadge(title: "去程发车", audio: station.departureAudio)
@@ -132,7 +133,7 @@ struct StationListView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background((audio == nil ? Color.gray : Color.blue).opacity(0.15), in: Capsule())
-            .foregroundStyle(audio == nil ? .secondary : .blue)
+            .foregroundStyle(audio == nil ? Color.secondary : Color.blue)
     }
 }
 
@@ -220,32 +221,14 @@ struct StationEditView: View {
             }
 
             Section {
-                NavigationLink {
-                    AudioEditorView(
-                        title: "去程到站音频",
-                        audio: Binding(get: { draft.arrivalAudio },
-                                       set: { draft.arrivalAudio = $0 }),
-                        defaultTemplate: AnnouncementKind.arrival.defaultTemplate,
-                        previewStationName: draft.name.isEmpty ? "本站" : draft.name,
-                        previewNextName: nextStationName(direction: .outbound),
-                        clearTitle: "清除专属音频（改用去程全局默认）"
-                    )
-                } label: {
-                    audioRow(title: "去程到站音频", audio: draft.arrivalAudio)
-                }
-                NavigationLink {
-                    AudioEditorView(
-                        title: "去程发车音频",
-                        audio: Binding(get: { draft.departureAudio },
-                                       set: { draft.departureAudio = $0 }),
-                        defaultTemplate: AnnouncementKind.departure.defaultTemplate,
-                        previewStationName: draft.name.isEmpty ? "本站" : draft.name,
-                        previewNextName: nextStationName(direction: .outbound),
-                        clearTitle: "清除专属音频（改用去程全局默认）"
-                    )
-                } label: {
-                    audioRow(title: "去程发车音频", audio: draft.departureAudio)
-                }
+                stationAudioLink(title: "去程到站音频", kind: .arrival, direction: .outbound,
+                                 audio: Binding(get: { draft.arrivalAudio },
+                                                set: { draft.arrivalAudio = $0 }),
+                                 clearTitle: "清除专属音频（改用去程全局默认）")
+                stationAudioLink(title: "去程发车音频", kind: .departure, direction: .outbound,
+                                 audio: Binding(get: { draft.departureAudio },
+                                                set: { draft.departureAudio = $0 }),
+                                 clearTitle: "清除专属音频（改用去程全局默认）")
             } header: {
                 Text("去程音频")
             } footer: {
@@ -253,32 +236,14 @@ struct StationEditView: View {
             }
 
             Section {
-                NavigationLink {
-                    AudioEditorView(
-                        title: "返程到站音频",
-                        audio: Binding(get: { draft.returnArrivalAudio },
-                                       set: { draft.returnArrivalAudio = $0 }),
-                        defaultTemplate: AnnouncementKind.arrival.defaultTemplate,
-                        previewStationName: draft.name.isEmpty ? "本站" : draft.name,
-                        previewNextName: nextStationName(direction: .inbound),
-                        clearTitle: "清除专属音频（改用返程全局默认）"
-                    )
-                } label: {
-                    audioRow(title: "返程到站音频", audio: draft.returnArrivalAudio)
-                }
-                NavigationLink {
-                    AudioEditorView(
-                        title: "返程发车音频",
-                        audio: Binding(get: { draft.returnDepartureAudio },
-                                       set: { draft.returnDepartureAudio = $0 }),
-                        defaultTemplate: AnnouncementKind.departure.defaultTemplate,
-                        previewStationName: draft.name.isEmpty ? "本站" : draft.name,
-                        previewNextName: nextStationName(direction: .inbound),
-                        clearTitle: "清除专属音频（改用返程全局默认）"
-                    )
-                } label: {
-                    audioRow(title: "返程发车音频", audio: draft.returnDepartureAudio)
-                }
+                stationAudioLink(title: "返程到站音频", kind: .arrival, direction: .inbound,
+                                 audio: Binding(get: { draft.returnArrivalAudio },
+                                                set: { draft.returnArrivalAudio = $0 }),
+                                 clearTitle: "清除专属音频（改用返程全局默认）")
+                stationAudioLink(title: "返程发车音频", kind: .departure, direction: .inbound,
+                                 audio: Binding(get: { draft.returnDepartureAudio },
+                                                set: { draft.returnDepartureAudio = $0 }),
+                                 clearTitle: "清除专属音频（改用返程全局默认）")
             } header: {
                 Text("返程音频")
             } footer: {
@@ -310,6 +275,26 @@ struct StationEditView: View {
         }
         .alert("请先填站名", isPresented: $showNameAlert) {
             Button("知道了", role: .cancel) {}
+        }
+    }
+
+
+    /// 一处站点专属音频的编辑入口（拆出来减轻 Form 的类型检查负担）。
+    private func stationAudioLink(title: String, kind: AnnouncementKind,
+                                  direction: RouteDirection,
+                                  audio: Binding<AnnouncementAudio?>,
+                                  clearTitle: String) -> some View {
+        NavigationLink {
+            AudioEditorView(
+                title: title,
+                audio: audio,
+                defaultTemplate: kind.defaultTemplate,
+                previewStationName: draft.name.isEmpty ? "本站" : draft.name,
+                previewNextName: nextStationName(direction: direction),
+                clearTitle: clearTitle
+            )
+        } label: {
+            audioRow(title: title, audio: audio.wrappedValue)
         }
     }
 

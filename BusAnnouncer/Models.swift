@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import CoreLocation
 
@@ -69,6 +70,10 @@ struct AnnouncementAudio: Codable, Equatable {
 
     static func file(fileName: String, displayName: String) -> AnnouncementAudio {
         AnnouncementAudio(kind: .file, text: "", fileName: fileName, displayName: displayName)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, text, fileName, displayName
     }
 
     var summary: String {
@@ -147,6 +152,11 @@ struct Station: Codable, Equatable, Identifiable {
         returnDepartureAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnDepartureAudio)
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, latitude, longitude, radius, isEnabled
+        case arrivalAudio, departureAudio, returnArrivalAudio, returnDepartureAudio
+    }
+
     /// 某个方向某种播报的专属音频，nil 表示没设置、用该方向的全局默认。
     func audio(direction: RouteDirection, kind: AnnouncementKind) -> AnnouncementAudio? {
         switch (direction, kind) {
@@ -196,6 +206,12 @@ struct AppSettings: Codable, Equatable {
         self.autoAnnounceEnabled = autoAnnounceEnabled
         self.autoDepartureEnabled = autoDepartureEnabled
         self.currentStationID = currentStationID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case direction, globalArrivalAudio, globalDepartureAudio
+        case globalReturnArrivalAudio, globalReturnDepartureAudio
+        case speechRate, autoAnnounceEnabled, autoDepartureEnabled, currentStationID
     }
 
     /// 某个方向某种播报的全局默认音频。
