@@ -94,3 +94,5 @@
   location、audio 后台模式。
 - 站点和设置以 JSON 存在 App 沙盒 Application Support，音频文件存在
   沙盒 Audio 目录；保存失败会弹窗提示，不静默丢数据。
+
+- 首次云端编译排队未抢到构建机时，重新推送即可再次触发。
