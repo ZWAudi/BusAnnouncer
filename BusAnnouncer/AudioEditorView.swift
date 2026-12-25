@@ -18,7 +18,6 @@ struct AudioEditorView: View {
     /// 正在导入（视频提取声音要等一会儿），期间锁住按钮防重复操作
     @State private var isImporting = false
     @State private var importingIsVideo = false
-    @State private var importProgress: Double = 0
 
     /// 导入选择器允许的类型：音频 + 视频（含 mkv 等系统不一定认的扩展名）
     private static var importableTypes: [UTType] {
@@ -107,19 +106,11 @@ struct AudioEditorView: View {
         }
     }
 
-    @ViewBuilder
     private var importingProgressRow: some View {
-        if importingIsVideo {
-            ProgressView(value: importProgress) {
-                Text("正在提取视频声音，请稍等… \(Int(importProgress * 100))%")
-                    .font(.subheadline)
-            }
-        } else {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("正在导入，请稍等…")
-                    .font(.subheadline)
-            }
+        HStack(spacing: 10) {
+            ProgressView()
+            Text(importingIsVideo ? "正在提取视频声音，请稍等…" : "正在导入，请稍等…")
+                .font(.subheadline)
         }
     }
 
@@ -168,18 +159,10 @@ struct AudioEditorView: View {
         // 视频提取声音是异步的，先锁住界面显示进度，好了再解锁
         isImporting = true
         importingIsVideo = store.isVideoFile(url)
-        importProgress = 0
-        let progressBinding = $importProgress
         Task { @MainActor in
             defer { isImporting = false }
             do {
-                let imported = try await store.importAudioOrVideoFile(
-                    from: url,
-                    progress: { value in
-                        DispatchQueue.main.async {
-                            progressBinding.wrappedValue = value
-                        }
-                    })
+                let imported = try await store.importAudioOrVideoFile(from: url)
                 // 上传时就验证能播，格式不支持当场告诉司机，
                 // 不要等行车播报时才发现没声音
                 let fileURL = store.fileURL(for: imported)

@@ -619,14 +619,12 @@ final class Store: ObservableObject {
     }
 
     /// 导入入口：音频直接复制进沙盒；视频提取声音转成 m4a 存入同一目录。
-    /// progress 是提取进度（0~1），只对视频有意义，界面据此显示等待提示。
     /// 失败抛中文错误，绝不改动已有音频（草稿没保存前旧音频照常可用）。
-    func importAudioOrVideoFile(from url: URL,
-                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> AnnouncementAudio {
+    func importAudioOrVideoFile(from url: URL) async throws -> AnnouncementAudio {
         guard isVideoFile(url) else {
             return try importAudioFile(from: url)
         }
-        return try await extractAudioFromVideo(from: url, progress: progress)
+        return try await extractAudioFromVideo(from: url)
     }
 
     /// 把用户选的音频文件复制进沙盒，返回对应的音频设置。
@@ -649,8 +647,7 @@ final class Store: ObservableObject {
 
     /// 从视频里提取声音：只取第一条音轨，导出 m4a（AAC）存进音频目录，
     /// 命名规则与上传音频一致（UUID.m4a），后续试听/保存/播报走同一套流程。
-    private func extractAudioFromVideo(from url: URL,
-                                       progress: (@Sendable (Double) -> Void)?) async throws -> AnnouncementAudio {
+    private func extractAudioFromVideo(from url: URL) async throws -> AnnouncementAudio {
         let needsScope = url.startAccessingSecurityScopedResource()
         defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
 
@@ -710,25 +707,12 @@ final class Store: ObservableObject {
         exportSession.outputFileType = .m4a
         exportSession.shouldOptimizeForNetworkUse = false
 
-        // 轮询导出进度给界面显示，导出结束就停。
-        // 回调里由界面切回主线程更新状态，这里只报数值。
-        let session = exportSession
-        let progressTask = Task.detached {
-            while session.status == .waiting || session.status == .exporting {
-                progress?(Double(session.progress))
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-        }
-        defer { progressTask.cancel() }
-
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously {
+            exportSession.exportAsynchronously {
                 continuation.resume()
             }
         }
-        progress?(1)
-
-        guard session.status == .completed else {
+        guard exportSession.status == .completed else {
             throw NSError(domain: "BusAnnouncer", code: 9, userInfo: [
                 NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的格式不支持。请换成 mp4 或 mov 视频再试。"])
         }
@@ -932,11 +916,13 @@ final class Store: ObservableObject {
             return
         }
         // 刚到站冷却：上下客期间车辆挪动不算发车
-        if let lastArrivalAt = settings.lastArrivalAt,
-           (0..<20).contains(location.timestamp.timeIntervalSince(lastArrivalAt)) {
-            resetDepartureTracking()
-            lastDistanceFromCurrent = distanceFromCurrent
-            return
+        if let lastArrivalAt = settings.lastArrivalAt {
+            let sinceArrival = location.timestamp.timeIntervalSince(lastArrivalAt)
+            if sinceArrival >= 0, sinceArrival < 20 {
+                resetDepartureTracking()
+                lastDistanceFromCurrent = distanceFromCurrent
+                return
+            }
         }
 
         let hasLocation = distanceFromCurrent != nil

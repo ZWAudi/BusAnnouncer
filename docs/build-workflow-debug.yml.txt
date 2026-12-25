@@ -1,0 +1,85 @@
+# GitHub Actions 云端编译「公交播报」未签名 IPA（调试版：失败时也能拿到完整日志）
+# 用法：把仓库 .github/workflows/build.yml 的内容替换成本文件全部内容并提交。
+# 与正式版区别：
+#   1. xcodebuild 输出同时 tee 到 build.log，步骤失败也不中断后续上传；
+#   2. 无论成功失败都 upload-artifact 上传 build.log（保留 7 天），
+#      在 Actions 运行页面底部 Artifacts 里下载查看具体报错行；
+#   3. 失败时把日志最后 200 行打进步骤输出，注解里也能看到尾巴。
+# 编译成功后可换回正式版 workflow（docs/build-workflow.yml.txt）。
+
+name: Build unsigned IPA (debug log)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: python3 Tools/generate_icon.py
+
+      - name: Build unsigned app
+        id: build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project BusAnnouncer.xcodeproj \
+            -scheme BusAnnouncer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+        continue-on-error: true
+
+      - name: Show error lines
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "===== error: 行 ====="
+          grep -n "error:" build.log | head -n 100 || true
+          echo "===== 日志最后 200 行 ====="
+          tail -n 200 build.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
+
+      - name: Fail if build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "App: $APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r BusAnnouncer-unsigned.ipa Payload
+          ls -lh BusAnnouncer-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BusAnnouncer-unsigned-ipa
+          path: BusAnnouncer-unsigned.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 公交播报 build ${{ github.run_number }}
+          files: BusAnnouncer-unsigned.ipa
