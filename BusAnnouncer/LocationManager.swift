@@ -24,7 +24,10 @@ final class LocationManager: NSObject, ObservableObject {
     private let manager = CLLocationManager()
     /// 当前希望监控的目标站（下一站）和自动播报开关，权限变化时据此重新挂监控。
     private var desiredRegionStation: Station?
+    private var desiredRegionDirection: RouteDirection = .outbound
     private var desiredRegionEnabled = false
+    /// 上一个已处理定位点的时间，丢弃乱序/重复点，停留时长才算得准。
+    private var lastProcessedTimestamp: Date?
 
     override init() {
         super.init()
@@ -97,8 +100,11 @@ final class LocationManager: NSObject, ObservableObject {
 
     /// 目标站或开关变化时调用：把监控区域换成新的下一站。
     /// identifier 用站点 id，回调时据此确认进的是不是当前目标站。
-    func updateMonitoredRegion(station: Station?, enabled: Bool) {
+    func updateMonitoredRegion(station: Station?,
+                               direction: RouteDirection = .outbound,
+                               enabled: Bool) {
         desiredRegionStation = station
+        desiredRegionDirection = direction
         desiredRegionEnabled = enabled
         applyRegionMonitoring()
     }
@@ -107,7 +113,7 @@ final class LocationManager: NSObject, ObservableObject {
         guard desiredRegionEnabled, isAuthorized,
               CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self),
               let station = desiredRegionStation,
-              let coordinate = station.coordinate else {
+              let coordinate = station.coordinate(direction: desiredRegionDirection) else {
             for region in manager.monitoredRegions {
                 manager.stopMonitoring(for: region)
             }
@@ -150,21 +156,30 @@ extension LocationManager: CLLocationManagerDelegate {
             // 权限被关后清掉旧定位，避免界面还显示过期距离/车速
             location = nil
             speedKmh = nil
+            lastProcessedTimestamp = nil
             applyRegionMonitoring()
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last else { return }
-        // 丢弃明显过期或无效的定位点
-        guard abs(latest.timestamp.timeIntervalSinceNow) <= 10 else { return }
-        guard latest.horizontalAccuracy >= 0 else { return }
-        location = latest
-        speedKmh = latest.speed >= 0 ? latest.speed * 3.6 : nil
-        locationError = nil
-        // 精度太差的点不用于触发判定（隧道口漂移容易误报），只显示
-        guard latest.horizontalAccuracy <= 200 else { return }
-        onUpdate?(latest)
+        // 后台/锁屏时系统会攒一批定位点一次送来：逐个按时间顺序处理，
+        // 只取最后一个会漏掉中间的距离变化和停留过程。
+        let ordered = locations.sorted { $0.timestamp < $1.timestamp }
+        for point in ordered {
+            // 丢弃明显过期、无效或乱序的定位点
+            guard abs(point.timestamp.timeIntervalSinceNow) <= 30 else { continue }
+            guard point.horizontalAccuracy >= 0 else { continue }
+            if let last = lastProcessedTimestamp, point.timestamp <= last { continue }
+            lastProcessedTimestamp = point.timestamp
+            location = point
+            let speedReliable = point.speed >= 0
+                && point.speedAccuracy >= 0 && point.speedAccuracy <= 10
+            speedKmh = speedReliable ? point.speed * 3.6 : nil
+            locationError = nil
+            // 精度太差的点不用于触发判定（隧道口漂移容易误报），只显示
+            guard point.horizontalAccuracy <= 200 else { continue }
+            onUpdate?(point)
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {

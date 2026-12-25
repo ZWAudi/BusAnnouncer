@@ -114,8 +114,10 @@ struct AnnouncementAudio: Codable, Equatable {
 struct Station: Codable, Equatable, Identifiable {
     var id: UUID
     var name: String
-    var latitude: Double?
+    var latitude: Double?          // 去程站台位置
     var longitude: Double?
+    var returnLatitude: Double?    // 返程站台位置（常在马路对面，可单独选；未设时用去程位置）
+    var returnLongitude: Double?
     var radius: Double            // 即将到达触发半径（米），50–1000，默认 300
     var departureAudio: AnnouncementAudio?        // 去程·从本站出发时播（报下一站）
     var approachingAudio: AnnouncementAudio?      // 去程·即将到达本站（进入触发范围）时播
@@ -132,6 +134,8 @@ struct Station: Codable, Equatable, Identifiable {
          name: String = "",
          latitude: Double? = nil,
          longitude: Double? = nil,
+         returnLatitude: Double? = nil,
+         returnLongitude: Double? = nil,
          radius: Double = 300,
          departureAudio: AnnouncementAudio? = nil,
          approachingAudio: AnnouncementAudio? = nil,
@@ -143,6 +147,8 @@ struct Station: Codable, Equatable, Identifiable {
         self.name = name
         self.latitude = latitude
         self.longitude = longitude
+        self.returnLatitude = returnLatitude
+        self.returnLongitude = returnLongitude
         self.radius = radius
         self.departureAudio = departureAudio
         self.approachingAudio = approachingAudio
@@ -160,6 +166,9 @@ struct Station: Codable, Equatable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
+        // 返程位置旧数据没有，decodeIfPresent 给 nil，判定自动回退去程位置
+        returnLatitude = try c.decodeIfPresent(Double.self, forKey: .returnLatitude)
+        returnLongitude = try c.decodeIfPresent(Double.self, forKey: .returnLongitude)
         radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? 300
         // 旧数据里多出的键（比如 1.0 的 isEnabled）直接忽略，不影响解码；
         // 即将到达键旧数据没有，decodeIfPresent 给 nil，
@@ -184,7 +193,7 @@ struct Station: Codable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, latitude, longitude, radius
+        case id, name, latitude, longitude, returnLatitude, returnLongitude, radius
         case departureAudio, approachingAudio, arrivalAudio, terminusAudio
         case returnDepartureAudio, returnApproachingAudio, returnArrivalAudio, returnTerminusAudio
     }
@@ -220,12 +229,28 @@ struct Station: Codable, Equatable, Identifiable {
          returnDepartureAudio, returnApproachingAudio, returnArrivalAudio]
     }
 
+    /// 去程站台位置。
     var coordinate: CLLocationCoordinate2D? {
         guard let latitude, let longitude else { return nil }
         return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 
+    /// 返程单独选的位置，未单独选时为 nil。
+    var returnCoordinate: CLLocationCoordinate2D? {
+        guard let returnLatitude, let returnLongitude else { return nil }
+        return CLLocationCoordinate2D(latitude: returnLatitude, longitude: returnLongitude)
+    }
+
+    /// 某方向判定用的位置：返程优先用返程单独位置，未设回退去程位置。
+    func coordinate(direction: RouteDirection) -> CLLocationCoordinate2D? {
+        direction == .inbound ? (returnCoordinate ?? coordinate) : coordinate
+    }
+
     var hasLocation: Bool { coordinate != nil }
+
+    func hasLocation(direction: RouteDirection) -> Bool {
+        coordinate(direction: direction) != nil
+    }
 
     /// 把迁移留下的空音频清成 nil，界面和逻辑都只认 nil = 未上传。
     /// 同时夹紧半径、校验坐标，导入的异常数据不让自动播报逻辑跑偏。
@@ -247,6 +272,19 @@ struct Station: Codable, Equatable, Identifiable {
         if let longitude, !(longitude.isFinite && (-180...180).contains(longitude)) {
             latitude = nil
             self.longitude = nil
+        }
+        // 返程位置同样校验，异常就清掉、回退用去程位置
+        if returnLatitude == 0, returnLongitude == 0 {
+            returnLatitude = nil
+            returnLongitude = nil
+        }
+        if let returnLatitude, !(returnLatitude.isFinite && (-90...90).contains(returnLatitude)) {
+            self.returnLatitude = nil
+            returnLongitude = nil
+        }
+        if let returnLongitude, !(returnLongitude.isFinite && (-180...180).contains(returnLongitude)) {
+            returnLatitude = nil
+            self.returnLongitude = nil
         }
         if departureAudio?.isSet != true { departureAudio = nil }
         if approachingAudio?.isSet != true { approachingAudio = nil }
@@ -363,6 +401,9 @@ final class Store: ObservableObject {
     /// 数据文件存在但解码失败时为 true：此时绝不清理音频文件（站点列表是空的，
     /// 清理会把全部已上传音频当孤儿删掉），保存前先把坏文件备份一份。
     private var loadFailed = false
+    /// data.json 不存在（首次安装或数据文件丢失）。此时不清理音频目录，
+    /// 避免数据文件意外丢失时把已上传音频当孤儿全删掉。
+    private var dataFileMissing = false
 
     // 自动播报防误报的跟踪状态（只盯下一站一个目标）
     private var trackedTargetID: UUID?
@@ -469,7 +510,11 @@ final class Store: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: dataFileURL) else { return }
+        guard let data = try? Data(contentsOf: dataFileURL) else {
+            dataFileMissing = !FileManager.default.fileExists(atPath: dataFileURL.path)
+            if !dataFileMissing { loadFailed = true }
+            return
+        }
         do {
             var decoded = try JSONDecoder().decode(PersistedData.self, from: data)
             for index in decoded.stations.indices {
@@ -494,14 +539,18 @@ final class Store: ObservableObject {
         let payload = PersistedData(stations: stations, settings: settings)
         do {
             if loadFailed {
-                // 先把读不出来的原数据备份一份，再允许新数据覆盖
-                let backupURL = Store.baseDirectory.appendingPathComponent(
-                    "data-backup-\(Int(Date().timeIntervalSince1970)).json")
-                try? FileManager.default.copyItem(at: dataFileURL, to: backupURL)
+                // 先把读不出来的原数据备份一份，备份成功才允许新数据覆盖；
+                // 备份失败就停下报错，绝不直接覆盖掉唯一一份原数据。
+                if FileManager.default.fileExists(atPath: dataFileURL.path) {
+                    let backupURL = Store.baseDirectory.appendingPathComponent(
+                        "data-backup-\(Int(Date().timeIntervalSince1970)).json")
+                    try FileManager.default.copyItem(at: dataFileURL, to: backupURL)
+                }
                 loadFailed = false
             }
             let data = try JSONEncoder().encode(payload)
             try data.write(to: dataFileURL, options: [.atomic])
+            dataFileMissing = false
         } catch {
             let message = "保存失败，刚才的修改可能没有存上，请检查手机存储空间后重试。\n\(error.localizedDescription)"
             if saveError != message {
@@ -513,6 +562,8 @@ final class Store: ObservableObject {
     /// 删除没有被任何站点引用的音频文件（替换、删除后留下的）。
     /// 「复制去程到返程」后两处共用同一个文件，只要还有一处引用就不会删。
     func cleanupOrphanAudioFiles() {
+        // 数据读不出来或数据文件丢失时，站点列表不可信，绝不清理音频。
+        guard !loadFailed, !dataFileMissing else { return }
         var referenced: Set<String> = []
         for station in stations {
             for audio in station.allAudios {
@@ -604,6 +655,7 @@ final class Store: ObservableObject {
         if !settings.enRoute {
             settings.enRoute = true
         }
+        directionSwitchNotice = nil
         refreshArmed()
     }
 
@@ -627,8 +679,10 @@ final class Store: ObservableObject {
         var newSettings = settings
         newSettings.currentStationID = ordered[newIdx].id
         newSettings.enRoute = false
+        newSettings.lastArrivalAt = nil
         settings = newSettings
         clearPendingTerminusSwitch()
+        autoNotice = nil
         directionSwitchNotice = nil
         resetAutoTracking()
     }
@@ -637,8 +691,10 @@ final class Store: ObservableObject {
         var newSettings = settings
         newSettings.currentStationID = station.id
         newSettings.enRoute = false
+        newSettings.lastArrivalAt = nil
         settings = newSettings
         clearPendingTerminusSwitch()
+        autoNotice = nil
         directionSwitchNotice = nil
         resetAutoTracking()
     }
@@ -690,7 +746,7 @@ final class Store: ObservableObject {
 
     /// 常见音频扩展名（导入校验用）。
     static let audioExtensions: Set<String> = [
-        "mp3", "m4a", "wav", "aac", "caf", "aiff", "aif", "flac", "ogg", "opus", "amr",
+        "mp3", "m4a", "wav", "aac", "caf", "aiff", "aif", "flac",
     ]
 
     /// 这个文件能不能导入（音频或视频）。文件选择器放宽到所有文件可选，
@@ -700,7 +756,10 @@ final class Store: ObservableObject {
         if Store.videoExtensions.contains(ext) || Store.audioExtensions.contains(ext) {
             return true
         }
-        if let type = UTType(filenameExtension: ext) {
+        // 没扩展名或扩展名不常见时，看文件本身的类型标识
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: ext)
+        if let type {
             return type.conforms(to: .audio) || type.conforms(to: .movie)
                 || type.conforms(to: .video)
         }
@@ -710,8 +769,13 @@ final class Store: ObservableObject {
     /// 这个文件是不是视频（决定走复制还是提取声音）。
     func isVideoFile(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
+        // 音频扩展名优先：m4a 等音频类型也可能被系统归到音视频大类，
+        // 不能误判成视频去走提取流程。
+        if Store.audioExtensions.contains(ext) { return false }
         if Store.videoExtensions.contains(ext) { return true }
-        if let type = UTType(filenameExtension: ext) {
+        let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+            ?? UTType(filenameExtension: ext)
+        if let type {
             return type.conforms(to: .movie) || type.conforms(to: .video)
         }
         return false
@@ -785,9 +849,19 @@ final class Store: ObservableObject {
             throw NSError(domain: "BusAnnouncer", code: 6, userInfo: [
                 NSLocalizedDescriptionKey: "提取视频声音失败，请换一个视频再试。"])
         }
+        // 播报音频一般几十秒；超过 10 分钟多半选错了长视频，
+        // 先拦下，避免提取半天还占满存储。
+        guard duration.seconds <= 600 else {
+            throw NSError(domain: "BusAnnouncer", code: 12, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频太长了（超过 10 分钟），请先剪出要播报的那一段再导入。"])
+        }
+        // 按音轨自己的时间范围插入：有些视频音轨比画面短或有起始偏移，
+        // 用整片时长插入会直接失败。
+        let trackRange = (try? await audioTrack.load(.timeRange))
+            ?? CMTimeRange(start: .zero, duration: duration)
         do {
             try compositionTrack.insertTimeRange(
-                CMTimeRange(start: .zero, duration: duration),
+                trackRange,
                 of: audioTrack, at: .zero)
         } catch {
             throw NSError(domain: "BusAnnouncer", code: 7, userInfo: [
@@ -841,7 +915,16 @@ final class Store: ObservableObject {
     }
 
     func importConfig(data: Data) throws {
+        // 配置文件正常只有几十 KB；异常大的文件先拦下，防误选/损坏文件拖垮导入。
+        guard data.count <= 10 * 1024 * 1024 else {
+            throw NSError(domain: "BusAnnouncer", code: 20, userInfo: [
+                NSLocalizedDescriptionKey: "这个配置文件太大了，不像「公交播报」导出的配置。"])
+        }
         var decoded = try JSONDecoder().decode(PersistedData.self, from: data)
+        guard decoded.stations.count <= 500 else {
+            throw NSError(domain: "BusAnnouncer", code: 21, userInfo: [
+                NSLocalizedDescriptionKey: "这个配置里的站点太多了（超过 500 个），不像正常线路配置。"])
+        }
         for index in decoded.stations.indices {
             decoded.stations[index].sanitizeLegacyAudio()
         }
@@ -872,7 +955,11 @@ final class Store: ObservableObject {
         hasLeftTargetRange = false
         lastDistanceToTarget = nil
         decreasingCount = 0
-        approachedTargetID = nil
+        // 目标站没变时保留「已报即将到达」标记：编辑站点保存、开关重开等
+        // 引起的重置不能让同一站的即将到达重复播一遍。
+        if approachedTargetID != nextStation?.id {
+            approachedTargetID = nil
+        }
         closestDistanceToTarget = nil
         nearTargetSince = nil
         insideTargetRangeSince = nil
@@ -926,9 +1013,13 @@ final class Store: ObservableObject {
             clearPendingTerminusSwitch()
             return false
         }
-        let speedKmh = location.speed >= 0 ? location.speed * 3.6 : 0
+        // 车速本身也有精度：精度太差的车速（隧道口漂移）按无效处理，
+        // 不拿它做停稳/起步判定。
+        let speedReliable = location.speed >= 0
+            && location.speedAccuracy >= 0 && location.speedAccuracy <= 10
+        let speedKmh = speedReliable ? location.speed * 3.6 : 0
         lastSpeedKmh = speedKmh
-        lastSpeedValid = location.speed >= 0
+        lastSpeedValid = speedReliable
         lastLocation = location
 
         // 终点待切换判定（播完+停稳/停留才切，路过离开范围就取消）。
@@ -947,7 +1038,7 @@ final class Store: ObservableObject {
         }
 
         guard settings.autoAnnounceEnabled else { return false }
-        guard let target, let coordinate = target.coordinate else {
+        guard let target, let coordinate = target.coordinate(direction: direction) else {
             setAutoArmed(false)
             return false
         }
@@ -1014,14 +1105,17 @@ final class Store: ObservableObject {
         let stoppedInRange = distance <= min(target.radius, 150)
             && rangeDwell >= 25
             && (!lastSpeedValid || speedKmh < 3)
-        if stoppedNear || stoppedInRange {
+        // 精度差于 100 米时只播即将到达，不做停稳到站/驶离推进判定，
+        // 避免漂移定位把状态提前推进。
+        if location.horizontalAccuracy <= 100, stoppedNear || stoppedInRange {
             return triggerArrival(target: target, engine: engine)
         }
 
         // 没停稳就驶离了（适停停靠没人下车、或只是路过）：距离重新超过
         // 触发范围外圈就推进状态，避免卡在这一站；到达音频不再补播
         // （车都开走了再报到站只会误导），记录里写明。
-        if distance > target.radius + 100,
+        if location.horizontalAccuracy <= 100,
+           distance > target.radius + 100,
            let closest = closestDistanceToTarget, closest <= target.radius {
             return passStationWithoutStopping(target: target)
         }
@@ -1044,7 +1138,7 @@ final class Store: ObservableObject {
         }
 
         var distanceFromCurrent: Double?
-        if let coordinate = current.coordinate {
+        if let coordinate = current.coordinate(direction: direction) {
             let currentLocation = CLLocation(latitude: coordinate.latitude,
                                              longitude: coordinate.longitude)
             distanceFromCurrent = location.distance(from: currentLocation)
@@ -1057,10 +1151,18 @@ final class Store: ObservableObject {
         // 晚报下一站也比不报强）；只开到站自动播报时静默进入 enRoute。
         if let distanceFromCurrent,
            distanceFromCurrent > max(200, current.radius),
-           speedKmh > 5 {
-            if settings.autoDepartureBroadcastEnabled {
+           speedKmh > 5,
+           location.horizontalAccuracy <= 100 {
+            // 刚到站 20 秒冷却内不补播出发音频（上下客挪动不算发车）；
+            // 冷却过后车还在范围外且在动，下一轮判定自然会补播。
+            let inArrivalCooldown = settings.lastArrivalAt.map {
+                let since = location.timestamp.timeIntervalSince($0)
+                return since >= 0 && since < 20
+            } ?? false
+            if settings.autoDepartureBroadcastEnabled, !inArrivalCooldown {
                 triggerAutoDeparture(current: current, next: next, engine: engine)
-            } else if settings.autoAnnounceEnabled {
+            } else if !settings.autoDepartureBroadcastEnabled,
+                      settings.autoAnnounceEnabled {
                 settings.enRoute = true
                 resetDepartureTracking()
                 refreshArmed()
@@ -1140,6 +1242,7 @@ final class Store: ObservableObject {
             autoNotice = "已自动发车前往\(next.name)，但\(current.name)站还没上传出发音频，这次没有播报。"
         }
         settings.enRoute = true
+        directionSwitchNotice = nil
         refreshArmed()
         logEvent("自动发车：\(current.name) → 下一站\(next.name)")
     }
@@ -1298,7 +1401,8 @@ final class Store: ObservableObject {
         }
 
         var dwellSeconds: TimeInterval = 0
-        if let location, let current = currentStation, let coordinate = current.coordinate {
+        if let location, let current = currentStation,
+           let coordinate = current.coordinate(direction: arrivalDirection) {
             let stationLocation = CLLocation(latitude: coordinate.latitude,
                                              longitude: coordinate.longitude)
             let distance = location.distance(from: stationLocation)

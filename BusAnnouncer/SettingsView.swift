@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var showingShare = false
     @State private var showingImporter = false
     @State private var alertMessage: String?
+    @State private var pendingImportData: Data?
 
     var body: some View {
         Form {
@@ -28,7 +29,7 @@ struct SettingsView: View {
                             store.clearPendingTerminusSwitch()
                         }
                         locationManager.updateMonitoredRegion(
-                            station: store.nextStation, enabled: newValue)
+                            station: store.nextStation, direction: store.direction, enabled: newValue)
                     }
                 ))
                 .tint(.green)
@@ -126,6 +127,21 @@ struct SettingsView: View {
         } message: {
             Text(alertMessage ?? "")
         }
+        .confirmationDialog(
+            "导入会覆盖现在的 \(store.stations.count) 个站点和设置，确定导入吗？",
+            isPresented: Binding(
+                get: { pendingImportData != nil },
+                set: { if !$0 { pendingImportData = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("覆盖导入", role: .destructive) {
+                if let data = pendingImportData {
+                    performImportConfig(data: data)
+                }
+                pendingImportData = nil
+            }
+            Button("取消", role: .cancel) { pendingImportData = nil }
+        }
     }
 
     private var eventLogSection: some View {
@@ -170,10 +186,20 @@ struct SettingsView: View {
             guard let url = try result.get().first else { return }
             let needsScope = url.startAccessingSecurityScopedResource()
             defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url)
+            // 先读进内存等司机确认覆盖，再真正导入，避免误选文件就把
+            // 现有站点配置冲掉。
+            pendingImportData = try Data(contentsOf: url)
+        } catch {
+            alertMessage = "读取配置文件失败，请确认选的是「公交播报」导出的配置文件。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func performImportConfig(data: Data) {
+        do {
             try store.importConfig(data: data)
             locationManager.updateMonitoredRegion(
                 station: store.nextStation,
+                direction: store.direction,
                 enabled: store.settings.autoAnnounceEnabled)
             alertMessage = "导入成功，共 \(store.stations.count) 个站点。音频文件需要重新上传，没上传的站播报时会提示。"
         } catch {
@@ -204,8 +230,8 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct AboutView: View {
     private var versionText: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
         return "版本 \(version)（build \(build)）"
     }
 

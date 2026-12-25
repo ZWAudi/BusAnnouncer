@@ -111,15 +111,18 @@ struct DriveView: View {
     /// 下一站监控键：站 id + 位置 + 半径任一变化都重新挂区域监控。
     private var nextStationMonitorKey: String {
         guard let station = store.nextStation else { return "none" }
-        let lat = station.latitude ?? 0
-        let lon = station.longitude ?? 0
-        return "\(station.id.uuidString)-\(lat)-\(lon)-\(station.radius)"
+        // 返程用返程位置（未设回退去程），方向和位置任一变化都重新挂监控
+        let coordinate = station.coordinate(direction: store.direction)
+        let lat = coordinate?.latitude ?? 0
+        let lon = coordinate?.longitude ?? 0
+        return "\(station.id.uuidString)-\(store.direction.rawValue)-\(lat)-\(lon)-\(station.radius)"
     }
 
     /// 区域监控目标始终对准当前下一站。
     private func refreshRegionMonitoring() {
         locationManager.updateMonitoredRegion(
             station: store.nextStation,
+            direction: store.direction,
             enabled: store.settings.autoAnnounceEnabled)
     }
 
@@ -137,7 +140,7 @@ struct DriveView: View {
                 Text(engine.routeName)
                     .font(.headline)
                     .lineLimit(1)
-                if let notice = engine.sessionNotice ?? engine.lastError {
+                if let notice = engine.sessionNotice ?? engine.lastError ?? engine.volumeWarning {
                     Text(notice)
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -161,7 +164,8 @@ struct DriveView: View {
                 .foregroundStyle(store.direction == .outbound ? Color.indigo : Color.orange)
             Text(store.currentStation?.name ?? "未设置站点")
                 .font(.system(size: 44, weight: .bold))
-                .lineLimit(1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .minimumScaleFactor(0.5)
 
             Text(routeStateText)
@@ -223,7 +227,8 @@ struct DriveView: View {
     }
 
     private var distanceToNextText: String {
-        guard let next = store.nextStation, let coordinate = next.coordinate,
+        guard let next = store.nextStation,
+              let coordinate = next.coordinate(direction: store.direction),
               let location = locationManager.location else {
             return "距离 —"
         }
@@ -239,7 +244,8 @@ struct DriveView: View {
 
     private var directionButton: some View {
         let direction = store.direction
-        let color: Color = direction == .outbound ? .indigo : .orange
+        let color: Color = direction == .outbound ? .indigo
+            : Color(red: 0.82, green: 0.34, blue: 0.0)
         return Button {
             // 正在前往下一站时点按多半是误触（终点停靠时切换才是正常操作），
             // 先弹确认；停靠/终点时直接切换，不多一步。
@@ -437,6 +443,7 @@ struct DriveView: View {
                         in: RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(title)。\(subtitle)")
     }
 
     /// 点「发车」：播当前站出发音频（内容就是报下一站），然后进入前往下一站状态。
@@ -459,6 +466,7 @@ struct DriveView: View {
             return
         }
         store.autoNotice = nil
+        store.directionSwitchNotice = nil
         let played = engine.play(
             title: "\(store.direction.title) · \(current.name)发车 · 下一站\(next.name)",
             tag: .departure,
@@ -486,6 +494,7 @@ struct DriveView: View {
             return
         }
         store.autoNotice = nil
+        store.directionSwitchNotice = nil
         let played = engine.play(
             title: isTerminus
                 ? "\(store.direction.title) · 终点站 \(next.name) 到了"
@@ -692,7 +701,7 @@ struct DriveView: View {
                 ? "还没有站点，无法自动播报"
                 : "已到终点，点返程后自动盯下一站"
         }
-        guard next.hasLocation else {
+        guard next.hasLocation(direction: store.direction) else {
             return "下一站 \(next.name) 未设位置，无法自动播报"
         }
         if locationManager.location == nil {
@@ -707,7 +716,7 @@ struct DriveView: View {
     private var autoTriggerColor: Color {
         if !store.settings.autoAnnounceEnabled { return Color.secondary }
         if locationManager.isDenied { return Color.red }
-        if let next = store.nextStation, !next.hasLocation { return Color.red }
+        if let next = store.nextStation, !next.hasLocation(direction: store.direction) { return Color.red }
         if store.autoArmed { return Color.green }
         return Color.secondary
     }
@@ -727,7 +736,7 @@ struct DriveView: View {
         if store.enRoute {
             return "已发车，前往\(next.name)"
         }
-        if !current.hasLocation {
+        if !current.hasLocation(direction: store.direction) {
             return "自动发车已开：\(current.name)未设位置，只靠车速判定，给它设位置后更准"
         }
         return "自动发车已开：车辆起步后自动播报下一站\(next.name)"
@@ -753,7 +762,7 @@ struct DriveView: View {
         if !store.settings.autoDepartureBroadcastEnabled { return Color.secondary }
         if locationManager.isDenied { return Color.red }
         if store.enRoute { return Color.green }
-        if let current = store.currentStation, !current.hasLocation, store.nextStation != nil {
+        if let current = store.currentStation, !current.hasLocation(direction: store.direction), store.nextStation != nil {
             return Color.orange
         }
         return Color.secondary

@@ -7,7 +7,9 @@ import UIKit
 
 struct StationListView: View {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var locationManager: LocationManager
     @State private var showingAdd = false
+    @State private var pendingDeleteOffsets: IndexSet?
 
     var body: some View {
         Group {
@@ -44,22 +46,15 @@ struct StationListView: View {
                             }
                         }
                         .onDelete { offsets in
-                            let removedIDs = offsets.map { store.stations[$0].id }
-                            store.stations.remove(atOffsets: offsets)
-                            if let currentID = store.settings.currentStationID,
-                               removedIDs.contains(currentID) {
-                                // 回到当前方向的始发站，而不是列表第一站
-                                store.settings.currentStationID = store.orderedStations.first?.id
-                            }
-                            // 删站后行车状态重新对齐：停靠中、清终点待切换
-                            store.settings.enRoute = false
-                            store.clearPendingTerminusSwitch()
-                            store.resetAutoTracking()
+                            // 左滑误删一个站（含六段音频配置）代价太大，先确认
+                            pendingDeleteOffsets = offsets
                         }
                         .onMove { source, destination in
                             store.stations.move(fromOffsets: source, toOffset: destination)
+                            store.settings.enRoute = false
                             store.clearPendingTerminusSwitch()
                             store.resetAutoTracking()
+                            refreshRegionMonitoring()
                         }
                     } footer: {
                         Text("这里按去程顺序排序编辑，返程站序自动反转，不用再排一遍。点「编辑」后可拖动或删除；左滑也能删除。")
@@ -68,6 +63,21 @@ struct StationListView: View {
             }
         }
         .navigationTitle("站点")
+        .confirmationDialog(
+            "删除这个站点？它的位置和六段音频配置都会删掉。",
+            isPresented: Binding(
+                get: { pendingDeleteOffsets != nil },
+                set: { if !$0 { pendingDeleteOffsets = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除站点", role: .destructive) {
+                if let offsets = pendingDeleteOffsets {
+                    deleteStations(at: offsets)
+                }
+                pendingDeleteOffsets = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteOffsets = nil }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if !store.stations.isEmpty {
@@ -89,6 +99,30 @@ struct StationListView: View {
         }
     }
 
+    private func deleteStations(at offsets: IndexSet) {
+        let removedIDs = offsets.map { store.stations[$0].id }
+        store.stations.remove(atOffsets: offsets)
+        if let currentID = store.settings.currentStationID,
+           removedIDs.contains(currentID) {
+            // 回到当前方向的始发站，而不是列表第一站
+            store.settings.currentStationID = store.orderedStations.first?.id
+        }
+        // 删站后行车状态重新对齐：停靠中、清终点待切换、区域监控换目标
+        store.settings.enRoute = false
+        store.settings.lastArrivalAt = nil
+        store.clearPendingTerminusSwitch()
+        store.resetAutoTracking()
+        store.cleanupOrphanAudioFiles()
+        refreshRegionMonitoring()
+    }
+
+    private func refreshRegionMonitoring() {
+        locationManager.updateMonitoredRegion(
+            station: store.nextStation,
+            direction: store.direction,
+            enabled: store.settings.autoAnnounceEnabled)
+    }
+
     private func stationRow(_ station: Station) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -101,8 +135,13 @@ struct StationListView: View {
                     badge(text: "下一站", color: .blue)
                 }
             }
-            if station.hasLocation {
-                Text("位置已设 · 即将到达触发半径 \(Int(station.radius)) 米")
+            if station.hasLocation || station.returnCoordinate != nil {
+                Text((station.hasLocation && station.returnCoordinate != nil
+                      ? "去程/返程位置已设"
+                      : station.hasLocation
+                          ? "位置已设（返程共用）"
+                          : "只设了返程位置，去程还没设")
+                     + " · 即将到达触发半径 \(Int(station.radius)) 米")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -152,9 +191,10 @@ struct StationEditView: View {
                     .font(.title3)
             }
 
-            locationSection
+            locationSection(direction: .outbound)
             radiusSection
             outboundAudioSection
+            locationSection(direction: .inbound)
             inboundAudioSection
 
             if !isNew {
@@ -193,25 +233,34 @@ struct StationEditView: View {
 
     // MARK: 位置
 
-    private var locationSection: some View {
-        Section {
-            if let coordinate = draft.coordinate {
+    /// 去程/返程站点位置（返程站台常在马路对面，可单独选；半径两方向共用）。
+    private func locationSection(direction: RouteDirection) -> some View {
+        let isReturn = direction == .inbound
+        let coordinate = isReturn ? draft.returnCoordinate : draft.coordinate
+        return Section {
+            if let coordinate {
                 LabeledContent("位置", value: String(
                     format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
+            } else if isReturn {
+                Text("未单独设置时用去程位置；返程站台在马路对面时在这里单独选。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else {
                 Text("未设位置，即将到达自动播报用不了。")
                     .font(.headline)
                     .foregroundStyle(.red)
             }
             Button {
-                useCurrentLocation()
+                useCurrentLocation(direction: direction)
             } label: {
                 Label("用当前位置", systemImage: "location.fill")
             }
             NavigationLink {
-                MapPickerView(coordinate: coordinateBinding,
+                MapPickerView(coordinate: coordinateBinding(direction: direction),
                               radius: draft.radius,
-                              initialCenter: locationManager.location?.coordinate)
+                              initialCenter: coordinate
+                                  ?? draft.coordinate
+                                  ?? locationManager.location?.coordinate)
                     .overlay(alignment: .top) {
                         Text("点一下地图放图钉，蓝圈是触发范围")
                             .font(.subheadline.bold())
@@ -220,23 +269,31 @@ struct StationEditView: View {
                             .background(.regularMaterial, in: Capsule())
                             .padding(.top, 12)
                     }
-                    .navigationTitle("地图选点")
+                    .navigationTitle(isReturn ? "返程地图选点" : "去程地图选点")
                     .navigationBarTitleDisplayMode(.inline)
             } label: {
                 Label("在地图上选点", systemImage: "map")
             }
-            if draft.hasLocation {
+            if coordinate != nil {
                 Button(role: .destructive) {
-                    draft.latitude = nil
-                    draft.longitude = nil
+                    if isReturn {
+                        draft.returnLatitude = nil
+                        draft.returnLongitude = nil
+                    } else {
+                        draft.latitude = nil
+                        draft.longitude = nil
+                    }
                 } label: {
-                    Label("清除位置", systemImage: "location.slash")
+                    Label(isReturn ? "清除返程位置（改用去程位置）" : "清除位置",
+                          systemImage: "location.slash")
                 }
             }
         } header: {
-            Text("站点位置（即将到达/到站自动播报靠它）")
+            Text(isReturn ? "返程站点位置" : "去程站点位置（即将到达/到站自动播报靠它）")
         } footer: {
-            Text("车到站停车时点「用当前位置」最准。地图选点在国内可能有几十到几百米偏差，用地图选点时建议把触发半径设大一点，或到站后再用当前位置校准一次。")
+            Text(isReturn
+                 ? "返程站台和去程不在同一处（比如马路对面）时，在这里单独选，返程的即将到达/到站判定就按这个位置。触发半径和去程共用上面那个。"
+                 : "车到站停车时点「用当前位置」最准。地图选点在国内可能有几十到几百米偏差，用地图选点时建议把触发半径设大一点，或到站后再用当前位置校准一次。")
         }
     }
 
@@ -324,7 +381,7 @@ struct StationEditView: View {
         } header: {
             Text("返程音频（上传文件）")
         } footer: {
-            Text("返程站序自动反转，这一组是返程时播的。三种音频两方向常一样，可以先一键复制过来，再单独替换不一样的。复制后记得点右上角「保存」。")
+            Text("返程站序自动反转，这一组是返程时播的。三种音频两方向常一样，可以先一键复制过来，再单独替换不一样的；复制只复制音频，不会动返程位置。复制后记得点右上角「保存」。")
         }
     }
 
@@ -373,9 +430,8 @@ struct StationEditView: View {
     }
 
     /// 与相邻站（列表前后站）的距离，半径重叠警告用；没位置返回 nil。
+    /// 去程、返程位置都算（返程未单独设时回退去程），取最近的一个。
     private var nearestNeighborDistance: Double? {
-        guard let coordinate = draft.coordinate else { return nil }
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         var neighbors: [Station] = []
         if isNew {
             if let last = store.stations.last { neighbors.append(last) }
@@ -383,10 +439,18 @@ struct StationEditView: View {
             if idx > 0 { neighbors.append(store.stations[idx - 1]) }
             if idx + 1 < store.stations.count { neighbors.append(store.stations[idx + 1]) }
         }
-        let distances = neighbors.compactMap { station -> Double? in
-            guard let other = station.coordinate else { return nil }
-            return here.distance(from: CLLocation(latitude: other.latitude,
-                                                   longitude: other.longitude))
+        var distances: [Double] = []
+        for direction in [RouteDirection.outbound, RouteDirection.inbound] {
+            guard let coordinate = draft.coordinate(direction: direction) else { continue }
+            let here = CLLocation(latitude: coordinate.latitude,
+                                  longitude: coordinate.longitude)
+            for station in neighbors {
+                if let other = station.coordinate(direction: direction) {
+                    distances.append(here.distance(
+                        from: CLLocation(latitude: other.latitude,
+                                         longitude: other.longitude)))
+                }
+            }
         }
         return distances.min()
     }
@@ -410,17 +474,24 @@ struct StationEditView: View {
             : "已把去程\(copied.joined(separator: "、"))音频复制到返程，点右上角「保存」生效。"
     }
 
-    private var coordinateBinding: Binding<CLLocationCoordinate2D?> {
+    private func coordinateBinding(direction: RouteDirection) -> Binding<CLLocationCoordinate2D?> {
         Binding(
-            get: { draft.coordinate },
+            get: {
+                direction == .inbound ? draft.returnCoordinate : draft.coordinate
+            },
             set: { newValue in
-                draft.latitude = newValue?.latitude
-                draft.longitude = newValue?.longitude
+                if direction == .inbound {
+                    draft.returnLatitude = newValue?.latitude
+                    draft.returnLongitude = newValue?.longitude
+                } else {
+                    draft.latitude = newValue?.latitude
+                    draft.longitude = newValue?.longitude
+                }
             }
         )
     }
 
-    private func useCurrentLocation() {
+    private func useCurrentLocation(direction: RouteDirection) {
         if locationManager.authorizationStatus == .notDetermined {
             locationManager.requestWhenInUse()
         }
@@ -436,9 +507,15 @@ struct StationEditView: View {
             notice = "当前定位不够准（可能刚打开 App 或在室内），等定位稳定后再点，或在地图上选点。"
             return
         }
-        draft.latitude = location.coordinate.latitude
-        draft.longitude = location.coordinate.longitude
-        notice = "已把当前位置设为站点位置，点右上角「保存」生效。"
+        if direction == .inbound {
+            draft.returnLatitude = location.coordinate.latitude
+            draft.returnLongitude = location.coordinate.longitude
+            notice = "已把当前位置设为返程站点位置，点右上角「保存」生效。"
+        } else {
+            draft.latitude = location.coordinate.latitude
+            draft.longitude = location.coordinate.longitude
+            notice = "已把当前位置设为去程站点位置，点右上角「保存」生效。"
+        }
     }
 
     private func save() {
@@ -463,6 +540,10 @@ struct StationEditView: View {
         store.resetAutoTracking()
         // 替换/删除后留下的旧音频文件及时清掉，不等下次启动
         store.cleanupOrphanAudioFiles()
+        locationManager.updateMonitoredRegion(
+            station: store.nextStation,
+            direction: store.direction,
+            enabled: store.settings.autoAnnounceEnabled)
         dismiss()
     }
 }

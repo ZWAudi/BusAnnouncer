@@ -250,6 +250,11 @@ struct AudioEditorView: View {
             return
         }
         guard let draftAudio, draftAudio.isSet else { return }
+        // 正在播报时试听会把播报打断，先提醒司机等播完
+        if engine.isPlaying {
+            alertMessage = "正在播报，等播完再试听。"
+            return
+        }
         let played = engine.play(title: "\(title)试听", tag: .preview,
                                  fileURL: store.fileURL(for: draftAudio))
         if !played {

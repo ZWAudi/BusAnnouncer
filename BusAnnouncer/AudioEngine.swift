@@ -23,18 +23,22 @@ final class AudioEngine: NSObject, ObservableObject {
     @Published private(set) var lastError: String?
     /// 音频会话降级/失败提示，同样只在状态区小字显示，绝不弹窗。
     @Published private(set) var sessionNotice: String?
+    /// 手机音量太低时的提醒，驾驶页状态区显示。
+    @Published private(set) var volumeWarning: String?
     /// 一段音频自然播完且没有排队待播时回调（终点自动切换判定用）。
     var onPlaybackFinished: (() -> Void)?
 
     private var player: AVAudioPlayer?
     private var progressTimer: Timer?
-    /// 排队等播的一段（自动到站播报专用，只留最新一段）。
-    private var pending: (title: String, tag: PlaybackTag, fileURL: URL)?
+    /// 排队等播的自动播报（最多 3 段，先到先播）。以前只留一段，
+    /// 即将到达排队时到达又触发会把即将到达顶掉、漏播。
+    private var pendingQueue: [(title: String, tag: PlaybackTag, fileURL: URL)] = []
     /// 会话是否已成功配置并激活；成功后重复调用 configureSession 直接返回，
     /// 避免每次进驾驶页/每次播放都重复 setCategory/setActive。
     private var sessionConfigured = false
     /// 来电等中断开始时是否正在播放，中断结束据此恢复。
     private var wasPlayingBeforeInterruption = false
+    private var interruptedPlayer: AVAudioPlayer?
 
     override init() {
         super.init()
@@ -133,16 +137,31 @@ final class AudioEngine: NSObject, ObservableObject {
     }
 
     func updateRoute() {
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
+        let wasBluetooth = routeIsBluetooth
         guard let output = outputs.first else {
             routeName = "iPhone 扬声器"
             routeIsBluetooth = false
+            updateVolumeWarning(session.outputVolume)
             return
         }
         routeName = output.portName
         routeIsBluetooth = output.portType == .bluetoothA2DP
             || output.portType == .bluetoothLE
             || output.portType == .bluetoothHFP
+        if wasBluetooth, !routeIsBluetooth, isPlaying {
+            reportError("蓝牙输出已断开，播报改从\(routeName)出声，请检查车载音箱连接。")
+        }
+        updateVolumeWarning(session.outputVolume)
+    }
+
+    private func updateVolumeWarning(_ volume: Float) {
+        let warning = volume < 0.15
+            ? "手机音量很低，播报可能听不清，请调高音量。" : nil
+        if volumeWarning != warning {
+            volumeWarning = warning
+        }
     }
 
     @objc private func handleRouteChange() {
@@ -168,6 +187,7 @@ final class AudioEngine: NSObject, ObservableObject {
             switch type {
             case .began:
                 self.wasPlayingBeforeInterruption = self.isPlaying
+                self.interruptedPlayer = self.player
                 self.sessionConfigured = false
             case .ended:
                 let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
@@ -175,11 +195,11 @@ final class AudioEngine: NSObject, ObservableObject {
                 self.configureSession(force: true)
                 if options.contains(.shouldResume),
                    self.wasPlayingBeforeInterruption,
-                   let player = self.player, !player.isPlaying {
+                   let player = self.player, player === self.interruptedPlayer, !player.isPlaying {
                     player.play()
                     self.startProgressTimer()
                 } else if self.wasPlayingBeforeInterruption,
-                          let player = self.player, !player.isPlaying {
+                          let player = self.player, player === self.interruptedPlayer, !player.isPlaying {
                     // 中断后系统不建议恢复（比如司机接了电话又挂断改听别的）：
                     // 被打断的播报按播完处理，排队的接着播，状态不卡死，
                     // 终点自动切换的判定也不会一直等一段不会再播的音频。
@@ -190,6 +210,7 @@ final class AudioEngine: NSObject, ObservableObject {
                     }
                 }
                 self.wasPlayingBeforeInterruption = false
+                self.interruptedPlayer = nil
             @unknown default:
                 break
             }
@@ -201,9 +222,10 @@ final class AudioEngine: NSObject, ObservableObject {
     @objc private func handleMediaServicesReset() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.pending = nil
+            self.pendingQueue.removeAll()
             self.stopCurrentPlayer()
             self.finishPlayback()
+            self.onPlaybackFinished?()
             self.sessionConfigured = false
             self.configureSession(force: true)
         }
@@ -215,14 +237,21 @@ final class AudioEngine: NSObject, ObservableObject {
     /// 文件不存在或播不出来时返回 false，提示只进状态区小字，不弹窗。
     @discardableResult
     func play(title: String, tag: PlaybackTag, fileURL: URL) -> Bool {
-        pending = nil
+        pendingQueue.removeAll()
         return startPlayback(title: title, tag: tag, fileURL: fileURL)
     }
 
     /// 自动到站播报用：正在播别的就排队，等当前播完自动接着播。
     func playOrQueue(title: String, tag: PlaybackTag, fileURL: URL) {
         if isPlaying {
-            pending = (title: title, tag: tag, fileURL: fileURL)
+            // 同一段不重复排队；队列满了丢最旧的，保最新播报
+            guard !pendingQueue.contains(where: { $0.title == title && $0.tag == tag }) else {
+                return
+            }
+            pendingQueue.append((title: title, tag: tag, fileURL: fileURL))
+            if pendingQueue.count > 3 {
+                pendingQueue.removeFirst(pendingQueue.count - 3)
+            }
             return
         }
         startPlayback(title: title, tag: tag, fileURL: fileURL)
@@ -272,7 +301,7 @@ final class AudioEngine: NSObject, ObservableObject {
 
     /// 全部停止，包括排队待播的自动播报（司机手动干预优先）。
     func stop() {
-        pending = nil
+        pendingQueue.removeAll()
         stopCurrentPlayer()
         finishPlayback()
     }
@@ -293,11 +322,11 @@ final class AudioEngine: NSObject, ObservableObject {
 
     /// 当前一段自然播完后，若有排队的自动播报，接着播它。
     private func playPendingIfAny() {
-        guard let next = pending else {
+        guard !pendingQueue.isEmpty else {
             finishPlayback()
             return
         }
-        pending = nil
+        let next = pendingQueue.removeFirst()
         startPlayback(title: next.title, tag: next.tag, fileURL: next.fileURL,
                       notifyFinishedOnFailure: true)
     }
@@ -334,7 +363,7 @@ extension AudioEngine: AVAudioPlayerDelegate {
             self.progressTimer?.invalidate()
             self.progressTimer = nil
             self.player = nil
-            let hadPending = self.pending != nil
+            let hadPending = !self.pendingQueue.isEmpty
             self.playPendingIfAny()
             if !hadPending, !self.isPlaying {
                 self.onPlaybackFinished?()

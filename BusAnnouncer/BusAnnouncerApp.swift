@@ -20,6 +20,7 @@ struct BusAnnouncerApp: App {
             if advanced || store.nextStation?.id != targetBefore {
                 locationManager?.updateMonitoredRegion(
                     station: store.nextStation,
+                    direction: store.direction,
                     enabled: store.settings.autoAnnounceEnabled)
             }
         }
@@ -30,6 +31,7 @@ struct BusAnnouncerApp: App {
             if advanced {
                 locationManager?.updateMonitoredRegion(
                     station: store.nextStation,
+                    direction: store.direction,
                     enabled: store.settings.autoAnnounceEnabled)
             }
         }
@@ -42,6 +44,7 @@ struct BusAnnouncerApp: App {
             store.notePlaybackFinished(engine: engine)
             locationManager?.updateMonitoredRegion(
                 station: store.nextStation,
+                direction: store.direction,
                 enabled: store.settings.autoAnnounceEnabled)
         }
 
