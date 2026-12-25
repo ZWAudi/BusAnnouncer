@@ -235,7 +235,7 @@ struct StationEditView: View {
         } header: {
             Text("站点位置（快到站自动播报靠它）")
         } footer: {
-            Text("车到站停车时点「用当前位置」最准。地图选点在国内可能有几十到几百米偏差，用地图选点时建议把触发半径设大一点，或到站后再用当前位置校准一次。")
+            Text("车到站停车时点「用当前位置」最准；也可以在地图上点一下放图钉，蓝圈就是触发范围。")
         }
     }
 
@@ -248,22 +248,10 @@ struct StationEditView: View {
                     .foregroundStyle(.secondary)
             }
             Slider(value: $draft.radius, in: 50...1000, step: 10)
-            radiusOverlapWarning
         } header: {
             Text("快到站自动播报范围")
         } footer: {
             Text("车进入这个范围就自动播到站音频。默认 300 米是提前量；站距近就调小，车速快、站距远可以调大。")
-        }
-    }
-
-    @ViewBuilder
-    private var radiusOverlapWarning: some View {
-        if let neighbor = nearestNeighborDistance, draft.radius * 2 > neighbor {
-            let neighborMeters = Int(neighbor.rounded())
-            let suggested = max(50, Int(neighbor / 2))
-            Text("注意：触发半径偏大，和相邻站距离只有约 \(neighborMeters) 米，范围重叠可能刚发车就误报到站。建议半径小于 \(suggested) 米。")
-                .font(.subheadline.bold())
-                .foregroundStyle(.orange)
         }
     }
 
@@ -357,25 +345,6 @@ struct StationEditView: View {
         return store.stations.first?.id == draft.id
     }
 
-    /// 与相邻站（列表前后站）的距离，半径重叠警告用；没位置返回 nil。
-    private var nearestNeighborDistance: Double? {
-        guard let coordinate = draft.coordinate else { return nil }
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        var neighbors: [Station] = []
-        if isNew {
-            if let last = store.stations.last { neighbors.append(last) }
-        } else if let idx = store.stations.firstIndex(where: { $0.id == draft.id }) {
-            if idx > 0 { neighbors.append(store.stations[idx - 1]) }
-            if idx + 1 < store.stations.count { neighbors.append(store.stations[idx + 1]) }
-        }
-        let distances = neighbors.compactMap { station -> Double? in
-            guard let other = station.coordinate else { return nil }
-            return here.distance(from: CLLocation(latitude: other.latitude,
-                                                   longitude: other.longitude))
-        }
-        return distances.min()
-    }
-
     private func copyOutboundToInbound() {
         var copied: [String] = []
         if let departure = draft.departureAudio, departure.isSet {
@@ -442,8 +411,6 @@ struct StationEditView: View {
         }
         store.clearPendingTerminusSwitch()
         store.resetAutoTracking()
-        // 替换/删除后留下的旧音频文件及时清掉，不等下次启动
-        store.cleanupOrphanAudioFiles()
         dismiss()
     }
 }
@@ -503,25 +470,12 @@ struct MapPickerView: UIViewRepresentable {
             syncAnnotation()
         }
 
-        private var syncedCoordinate: CLLocationCoordinate2D?
-        private var syncedRadius: Double = 0
-
         func syncAnnotation() {
             guard let mapView else { return }
-            // 坐标和半径没变就不要反复拆标注/半径圈（updateUIView 会频繁调用）
-            if let coordinate = parent.coordinate, let synced = syncedCoordinate,
-               abs(coordinate.latitude - synced.latitude) < 0.0000001,
-               abs(coordinate.longitude - synced.longitude) < 0.0000001,
-               abs(parent.radius - syncedRadius) < 0.5,
-               annotation != nil {
-                return
-            }
             if let annotation { mapView.removeAnnotation(annotation) }
             if let circle { mapView.removeOverlay(circle) }
             annotation = nil
             circle = nil
-            syncedCoordinate = parent.coordinate
-            syncedRadius = parent.radius
             guard let coordinate = parent.coordinate else { return }
             let newAnnotation = MKPointAnnotation()
             newAnnotation.coordinate = coordinate

@@ -177,16 +177,6 @@ final class AudioEngine: NSObject, ObservableObject {
                    let player = self.player, !player.isPlaying {
                     player.play()
                     self.startProgressTimer()
-                } else if self.wasPlayingBeforeInterruption,
-                          let player = self.player, !player.isPlaying {
-                    // 中断后系统不建议恢复（比如司机接了电话又挂断改听别的）：
-                    // 被打断的播报按播完处理，排队的接着播，状态不卡死，
-                    // 终点自动切换的判定也不会一直等一段不会再播的音频。
-                    self.player = nil
-                    self.playPendingIfAny()
-                    if !self.isPlaying {
-                        self.onPlaybackFinished?()
-                    }
                 }
                 self.wasPlayingBeforeInterruption = false
             @unknown default:
