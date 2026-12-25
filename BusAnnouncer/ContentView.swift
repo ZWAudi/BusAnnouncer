@@ -95,7 +95,7 @@ struct DriveView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .onChange(of: store.nextStation) { _, _ in
+        .onChange(of: nextStationMonitorKey) { _, _ in
             // 下一站换了、或它的位置/半径被改过，区域监控都要重新挂
             refreshRegionMonitoring()
         }
@@ -105,6 +105,14 @@ struct DriveView: View {
         .onChange(of: store.direction) { _, _ in
             refreshRegionMonitoring()
         }
+    }
+
+    /// 下一站监控键：站 id + 位置 + 半径任一变化都重新挂区域监控。
+    private var nextStationMonitorKey: String {
+        guard let station = store.nextStation else { return "none" }
+        let lat = station.latitude ?? 0
+        let lon = station.longitude ?? 0
+        return "\(station.id.uuidString)-\(lat)-\(lon)-\(station.radius)"
     }
 
     /// 区域监控目标始终对准当前下一站。
