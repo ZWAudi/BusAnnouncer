@@ -290,9 +290,6 @@ final class Store: ObservableObject {
     @Published var autoNotice: String?
     /// 终点自动切换方向后的大字提示，显示在驾驶页站点卡。
     @Published var directionSwitchNotice: String?
-    /// 最近的自动播报记录（最新在前，最多 50 条），设置页查看，调触发参数用。
-    @Published private(set) var eventLog: [String] = []
-
     private var isLoaded = false
     /// 数据文件存在但解码失败时为 true：此时绝不清理音频文件（站点列表是空的，
     /// 清理会把全部已上传音频当孤儿删掉），保存前先把坏文件备份一份。
@@ -349,37 +346,11 @@ final class Store: ObservableObject {
     // MARK: 读写
 
     init() {
-        eventLog = UserDefaults.standard.stringArray(forKey: "announcementEventLog") ?? []
         load()
         if !loadFailed {
             cleanupOrphanAudioFiles()
         }
-        // 重启后若正停在终点且终点自动切换开着，重新挂上待切换：
-        // 待切换状态不持久化，上次到终点后 App 被杀/重启也不能丢掉自动切换。
-        // 刚启动没有音频在播，视为终点音频已播完，停稳/停留后即切换。
-        if isAtTerminus {
-            beginPendingTerminusSwitchIfNeeded()
-            if isWaitingTerminusSwitch {
-                terminusAudioFinished = true
-            }
-        }
         isLoaded = true
-    }
-
-    /// 记一条播报记录（自动发车/到站/切方向等），带时间，持久化到 UserDefaults。
-    func logEvent(_ text: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm:ss"
-        eventLog.insert("\(formatter.string(from: Date()))  \(text)", at: 0)
-        if eventLog.count > 50 {
-            eventLog = Array(eventLog.prefix(50))
-        }
-        UserDefaults.standard.set(eventLog, forKey: "announcementEventLog")
-    }
-
-    func clearEventLog() {
-        eventLog = []
-        UserDefaults.standard.removeObject(forKey: "announcementEventLog")
     }
 
     /// 站点 id 去重：导入的配置若有重复 id，区域监控和当前站判定会串，
@@ -528,7 +499,6 @@ final class Store: ObservableObject {
         directionSwitchNotice = nil
         autoNotice = nil
         resetAutoTracking()
-        logEvent("切换方向：\(direction.title)，当前站\(currentStation?.name ?? "无")，下一站\(nextStation?.name ?? "无")")
     }
 
     /// 点「发车」播完音频后调用：进入前往下一站状态。
