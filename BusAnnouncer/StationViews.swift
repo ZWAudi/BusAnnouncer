@@ -248,15 +248,22 @@ struct StationEditView: View {
                     .foregroundStyle(.secondary)
             }
             Slider(value: $draft.radius, in: 50...1000, step: 10)
-            if let neighbor = nearestNeighborDistance, draft.radius * 2 > neighbor {
-                Text("注意：触发半径偏大，和相邻站距离只有约 \(Int(neighbor.rounded())) 米，范围重叠可能刚发车就误报到站。建议半径小于 \(max(50, Int(neighbor / 2))) 米。")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.orange)
-            }
+            radiusOverlapWarning
         } header: {
             Text("快到站自动播报范围")
         } footer: {
             Text("车进入这个范围就自动播到站音频。默认 300 米是提前量；站距近就调小，车速快、站距远可以调大。")
+        }
+    }
+
+    @ViewBuilder
+    private var radiusOverlapWarning: some View {
+        if let neighbor = nearestNeighborDistance, draft.radius * 2 > neighbor {
+            let neighborMeters = Int(neighbor.rounded())
+            let suggested = max(50, Int(neighbor / 2))
+            Text("注意：触发半径偏大，和相邻站距离只有约 \(neighborMeters) 米，范围重叠可能刚发车就误报到站。建议半径小于 \(suggested) 米。")
+                .font(.subheadline.bold())
+                .foregroundStyle(.orange)
         }
     }
 

@@ -622,7 +622,7 @@ final class Store: ObservableObject {
     /// progress 是提取进度（0~1），只对视频有意义，界面据此显示等待提示。
     /// 失败抛中文错误，绝不改动已有音频（草稿没保存前旧音频照常可用）。
     func importAudioOrVideoFile(from url: URL,
-                                progress: Binding<Double>? = nil) async throws -> AnnouncementAudio {
+                                progress: (@Sendable (Double) -> Void)? = nil) async throws -> AnnouncementAudio {
         guard isVideoFile(url) else {
             return try importAudioFile(from: url)
         }
@@ -650,7 +650,7 @@ final class Store: ObservableObject {
     /// 从视频里提取声音：只取第一条音轨，导出 m4a（AAC）存进音频目录，
     /// 命名规则与上传音频一致（UUID.m4a），后续试听/保存/播报走同一套流程。
     private func extractAudioFromVideo(from url: URL,
-                                       progress: Binding<Double>?) async throws -> AnnouncementAudio {
+                                       progress: (@Sendable (Double) -> Void)?) async throws -> AnnouncementAudio {
         let needsScope = url.startAccessingSecurityScopedResource()
         defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
 
@@ -672,8 +672,8 @@ final class Store: ObservableObject {
             throw NSError(domain: "BusAnnouncer", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "这个视频没有声音，没法提取。请换一个有声音的视频。"])
         }
-        let duration = try await asset.load(.duration)
-        guard duration.seconds > 0 else {
+        let duration: CMTime = try await asset.load(.duration)
+        guard duration.isValid, duration.seconds.isFinite, duration.seconds > 0 else {
             throw NSError(domain: "BusAnnouncer", code: 5, userInfo: [
                 NSLocalizedDescriptionKey: "这个视频读不出来，可能是格式不支持。请换成 mp4 或 mov 视频再试。"])
         }
@@ -710,24 +710,25 @@ final class Store: ObservableObject {
         exportSession.outputFileType = .m4a
         exportSession.shouldOptimizeForNetworkUse = false
 
-        // 轮询导出进度给界面显示，导出结束就停
-        let progressTask = Task {
-            while exportSession.status == .waiting || exportSession.status == .exporting {
-                let value = Double(exportSession.progress)
-                DispatchQueue.main.async { progress?.wrappedValue = value }
+        // 轮询导出进度给界面显示，导出结束就停。
+        // 回调里由界面切回主线程更新状态，这里只报数值。
+        let session = exportSession
+        let progressTask = Task.detached {
+            while session.status == .waiting || session.status == .exporting {
+                progress?(Double(session.progress))
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
         defer { progressTask.cancel() }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            exportSession.exportAsynchronously {
+            session.exportAsynchronously {
                 continuation.resume()
             }
         }
-        DispatchQueue.main.async { progress?.wrappedValue = 1 }
+        progress?(1)
 
-        guard exportSession.status == .completed else {
+        guard session.status == .completed else {
             throw NSError(domain: "BusAnnouncer", code: 9, userInfo: [
                 NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的格式不支持。请换成 mp4 或 mov 视频再试。"])
         }

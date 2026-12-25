@@ -268,7 +268,7 @@ struct DriveView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("当前\(direction.title)，点按切换到\(direction.opposite.title)")
         .confirmationDialog(
-            "正在前往\(store.nextStation?.name ?? "下一站")，确定切换到\(store.direction.opposite.title)吗？",
+            directionConfirmTitle,
             isPresented: $showingDirectionConfirm,
             titleVisibility: .visible
         ) {
@@ -277,6 +277,11 @@ struct DriveView: View {
             }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private var directionConfirmTitle: String {
+        let nextName = store.nextStation?.name ?? "下一站"
+        return "正在前往\(nextName)，确定切换到\(store.direction.opposite.title)吗？"
     }
 
     private func performDirectionToggle() {
@@ -518,83 +523,9 @@ struct DriveView: View {
 
     private var autoAnnounceCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { store.settings.autoAnnounceEnabled },
-                set: { newValue in
-                    store.settings.autoAnnounceEnabled = newValue
-                    if newValue {
-                        if locationManager.authorizationStatus == .notDetermined {
-                            locationManager.requestWhenInUse()
-                        }
-                        locationManager.start()
-                        store.resetAutoTracking()
-                    } else {
-                        store.clearPendingTerminusSwitch()
-                    }
-                    refreshRegionMonitoring()
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("定位自动播报")
-                        .font(.title3.bold())
-                    Text(store.settings.autoAnnounceEnabled
-                         ? "已开启：快到下一站自动播到站音频"
-                         : "已关闭：只手动点按钮播报")
-                        .font(.subheadline)
-                        .foregroundStyle(store.settings.autoAnnounceEnabled ? Color.green : Color.secondary)
-                }
-            }
-            .tint(.green)
-            .scaleEffect(1.05, anchor: .leading)
-
-            Toggle(isOn: Binding(
-                get: { store.settings.autoDepartureBroadcastEnabled },
-                set: { newValue in
-                    store.settings.autoDepartureBroadcastEnabled = newValue
-                    store.resetDepartureTracking()
-                    if newValue {
-                        if locationManager.authorizationStatus == .notDetermined {
-                            locationManager.requestWhenInUse()
-                        }
-                        locationManager.start()
-                    }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("自动发车播报")
-                        .font(.title3.bold())
-                    Text(store.settings.autoDepartureBroadcastEnabled
-                         ? "已开启：车辆起步后自动播报下一站"
-                         : "已关闭：发车要手动点按钮")
-                        .font(.subheadline)
-                        .foregroundStyle(store.settings.autoDepartureBroadcastEnabled ? Color.green : Color.secondary)
-                }
-            }
-            .tint(.green)
-            .scaleEffect(1.05, anchor: .leading)
-
-            Toggle(isOn: Binding(
-                get: { store.settings.autoDirectionSwitchEnabled },
-                set: { newValue in
-                    store.settings.autoDirectionSwitchEnabled = newValue
-                    if !newValue {
-                        store.clearPendingTerminusSwitch()
-                    }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("到终点自动切换返程")
-                        .font(.title3.bold())
-                    Text(store.settings.autoDirectionSwitchEnabled
-                         ? "已开启：终点播完停稳后自动切方向"
-                         : "已关闭：到终点手动点返程")
-                        .font(.subheadline)
-                        .foregroundStyle(store.settings.autoDirectionSwitchEnabled ? Color.green : Color.secondary)
-                }
-            }
-            .tint(.green)
-            .scaleEffect(1.05, anchor: .leading)
-
+            autoAnnounceToggle
+            autoDepartureToggle
+            autoDirectionSwitchToggle
             if store.settings.autoAnnounceEnabled || store.settings.autoDepartureBroadcastEnabled
                 || store.settings.autoDirectionSwitchEnabled {
                 Divider()
@@ -603,6 +534,89 @@ struct DriveView: View {
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var autoAnnounceToggle: some View {
+    Toggle(isOn: Binding(
+        get: { store.settings.autoAnnounceEnabled },
+        set: { newValue in
+            store.settings.autoAnnounceEnabled = newValue
+            if newValue {
+                if locationManager.authorizationStatus == .notDetermined {
+                    locationManager.requestWhenInUse()
+                }
+                locationManager.start()
+                store.resetAutoTracking()
+            } else {
+                store.clearPendingTerminusSwitch()
+            }
+            refreshRegionMonitoring()
+        }
+    )) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("定位自动播报")
+                .font(.title3.bold())
+            Text(store.settings.autoAnnounceEnabled
+                 ? "已开启：快到下一站自动播到站音频"
+                 : "已关闭：只手动点按钮播报")
+                .font(.subheadline)
+                .foregroundStyle(store.settings.autoAnnounceEnabled ? Color.green : Color.secondary)
+        }
+    }
+    .tint(.green)
+    .scaleEffect(1.05, anchor: .leading)
+    }
+
+    private var autoDepartureToggle: some View {
+    Toggle(isOn: Binding(
+        get: { store.settings.autoDepartureBroadcastEnabled },
+        set: { newValue in
+            store.settings.autoDepartureBroadcastEnabled = newValue
+            store.resetDepartureTracking()
+            if newValue {
+                if locationManager.authorizationStatus == .notDetermined {
+                    locationManager.requestWhenInUse()
+                }
+                locationManager.start()
+            }
+        }
+    )) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("自动发车播报")
+                .font(.title3.bold())
+            Text(store.settings.autoDepartureBroadcastEnabled
+                 ? "已开启：车辆起步后自动播报下一站"
+                 : "已关闭：发车要手动点按钮")
+                .font(.subheadline)
+                .foregroundStyle(store.settings.autoDepartureBroadcastEnabled ? Color.green : Color.secondary)
+        }
+    }
+    .tint(.green)
+    .scaleEffect(1.05, anchor: .leading)
+    }
+
+    private var autoDirectionSwitchToggle: some View {
+    Toggle(isOn: Binding(
+        get: { store.settings.autoDirectionSwitchEnabled },
+        set: { newValue in
+            store.settings.autoDirectionSwitchEnabled = newValue
+            if !newValue {
+                store.clearPendingTerminusSwitch()
+            }
+        }
+    )) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("到终点自动切换返程")
+                .font(.title3.bold())
+            Text(store.settings.autoDirectionSwitchEnabled
+                 ? "已开启：终点播完停稳后自动切方向"
+                 : "已关闭：到终点手动点返程")
+                .font(.subheadline)
+                .foregroundStyle(store.settings.autoDirectionSwitchEnabled ? Color.green : Color.secondary)
+        }
+    }
+    .tint(.green)
+    .scaleEffect(1.05, anchor: .leading)
     }
 
     private var autoStatusRows: some View {
@@ -629,12 +643,7 @@ struct DriveView: View {
             Label("距下一站：\(distanceToNextText)", systemImage: "mappin.and.ellipse")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            if let accuracy = locationManager.location?.horizontalAccuracy, accuracy >= 0 {
-                Label("定位精度：±\(Int(accuracy.rounded())) 米\(accuracy > 50 ? "（偏差大，触发可能不准）" : "")",
-                      systemImage: "scope")
-                    .font(.subheadline)
-                    .foregroundStyle(accuracy > 50 ? Color.orange : Color.secondary)
-            }
+            accuracyRow
             if let error = locationManager.locationError {
                 Text(error)
                     .font(.footnote)
@@ -643,6 +652,18 @@ struct DriveView: View {
             Text("行车时保持 App 打开或在后台，不要手动划掉 App，划掉后无法自动播报。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var accuracyRow: some View {
+        if let accuracy = locationManager.location?.horizontalAccuracy, accuracy >= 0 {
+            let rounded = Int(accuracy.rounded())
+            let suffix: String = accuracy > 50 ? "（偏差大，触发可能不准）" : ""
+            let color: Color = accuracy > 50 ? Color.orange : Color.secondary
+            Label("定位精度：±\(rounded) 米\(suffix)", systemImage: "scope")
+                .font(.subheadline)
+                .foregroundStyle(color)
         }
     }
 

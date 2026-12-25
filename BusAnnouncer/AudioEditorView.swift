@@ -39,71 +39,10 @@ struct AudioEditorView: View {
 
     var body: some View {
         Form {
-            Section {
-                if let draftAudio, draftAudio.isSet {
-                    LabeledContent("已上传", value: draftAudio.displayName)
-                    if !store.audioFileExists(draftAudio) {
-                        Text("这个音频文件不在手机里了（可能是导入配置后还没重新上传），请重新上传。")
-                            .font(.subheadline)
-                            .foregroundStyle(.orange)
-                    }
-                } else {
-                    Text("还没上传音频。没上传的话，播报到这里时会提示，不会出声。")
-                        .foregroundStyle(.orange)
-                }
-                Button {
-                    showingImporter = true
-                } label: {
-                    Label(draftAudio?.isSet == true ? "重新上传音频或视频文件" : "上传音频或视频文件",
-                          systemImage: "folder")
-                        .font(.headline)
-                }
-                .disabled(isImporting)
-                if isImporting {
-                    if importingIsVideo {
-                        ProgressView(value: importProgress) {
-                            Text("正在提取视频声音，请稍等… \(Int(importProgress * 100))%")
-                                .font(.subheadline)
-                        }
-                    } else {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在导入，请稍等…")
-                                .font(.subheadline)
-                        }
-                    }
-                }
-            } header: {
-                Text("播报音频")
-            } footer: {
-                Text("可导入音频或视频，视频将自动提取声音。音频支持 mp3、m4a、wav、aac 等常见格式，视频支持 mp4、mov 等，选好后会存一份到 App 里。上传后记得点右上角「保存」。")
-            }
-
-            Section {
-                Button {
-                    preview()
-                } label: {
-                    Label(isPreviewPlaying ? "停止试听" : "试听",
-                          systemImage: isPreviewPlaying ? "stop.circle.fill" : "play.circle.fill")
-                        .font(.headline)
-                }
-                .disabled(draftAudio?.isSet != true || isImporting)
-            }
-
+            importSection
+            previewSection
             if audio?.isSet == true || draftAudio?.isSet == true {
-                Section {
-                    Button(role: .destructive) {
-                        if isPreviewPlaying {
-                            engine.stop()
-                        }
-                        // 和上传一样先改草稿，点「保存」才生效，
-                        // 避免在站点页没保存就以为删掉了
-                        draftAudio = nil
-                    } label: {
-                        Label("删除这段音频（保存后生效）", systemImage: "trash")
-                    }
-                    .disabled(isImporting)
-                }
+                deleteSection
             }
         }
         .navigationTitle(title)
@@ -137,6 +76,82 @@ struct AudioEditorView: View {
         }
     }
 
+    private var importSection: some View {
+        Section {
+            if let draftAudio, draftAudio.isSet {
+                LabeledContent("已上传", value: draftAudio.displayName)
+                if !store.audioFileExists(draftAudio) {
+                    Text("这个音频文件不在手机里了（可能是导入配置后还没重新上传），请重新上传。")
+                        .font(.subheadline)
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Text("还没上传音频。没上传的话，播报到这里时会提示，不会出声。")
+                    .foregroundStyle(.orange)
+            }
+            Button {
+                showingImporter = true
+            } label: {
+                Label(draftAudio?.isSet == true ? "重新上传音频或视频文件" : "上传音频或视频文件",
+                      systemImage: "folder")
+                    .font(.headline)
+            }
+            .disabled(isImporting)
+            if isImporting {
+                importingProgressRow
+            }
+        } header: {
+            Text("播报音频")
+        } footer: {
+            Text("可导入音频或视频，视频将自动提取声音。音频支持 mp3、m4a、wav、aac 等常见格式，视频支持 mp4、mov 等，选好后会存一份到 App 里。上传后记得点右上角「保存」。")
+        }
+    }
+
+    @ViewBuilder
+    private var importingProgressRow: some View {
+        if importingIsVideo {
+            ProgressView(value: importProgress) {
+                Text("正在提取视频声音，请稍等… \(Int(importProgress * 100))%")
+                    .font(.subheadline)
+            }
+        } else {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在导入，请稍等…")
+                    .font(.subheadline)
+            }
+        }
+    }
+
+    private var previewSection: some View {
+        Section {
+            Button {
+                preview()
+            } label: {
+                Label(isPreviewPlaying ? "停止试听" : "试听",
+                      systemImage: isPreviewPlaying ? "stop.circle.fill" : "play.circle.fill")
+                    .font(.headline)
+            }
+            .disabled(draftAudio?.isSet != true || isImporting)
+        }
+    }
+
+    private var deleteSection: some View {
+        Section {
+            Button(role: .destructive) {
+                if isPreviewPlaying {
+                    engine.stop()
+                }
+                // 和上传一样先改草稿，点「保存」才生效，
+                // 避免在站点页没保存就以为删掉了
+                draftAudio = nil
+            } label: {
+                Label("删除这段音频（保存后生效）", systemImage: "trash")
+            }
+            .disabled(isImporting)
+        }
+    }
+
     private var isPreviewPlaying: Bool {
         engine.isPlaying && engine.playingTag == .preview
     }
@@ -154,11 +169,17 @@ struct AudioEditorView: View {
         isImporting = true
         importingIsVideo = store.isVideoFile(url)
         importProgress = 0
+        let progressBinding = $importProgress
         Task { @MainActor in
             defer { isImporting = false }
             do {
                 let imported = try await store.importAudioOrVideoFile(
-                    from: url, progress: $importProgress)
+                    from: url,
+                    progress: { value in
+                        DispatchQueue.main.async {
+                            progressBinding.wrappedValue = value
+                        }
+                    })
                 // 上传时就验证能播，格式不支持当场告诉司机，
                 // 不要等行车播报时才发现没声音
                 let fileURL = store.fileURL(for: imported)

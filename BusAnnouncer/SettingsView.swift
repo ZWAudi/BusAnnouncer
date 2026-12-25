@@ -97,27 +97,7 @@ struct SettingsView: View {
                 Text("导出的是站点和设置（JSON 文件），含位置、半径、去程/返程音频配置和行车状态。上传的音频文件不在里面，换手机或重装后需要重新上传音频；没重新上传前，播报时会明确提示哪站缺音频。")
             }
 
-            Section {
-                if store.eventLog.isEmpty {
-                    Text("还没有记录。自动发车、自动到站、切换方向会在这里留一条，方便对触发时机。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(store.eventLog.indices, id: \.self) { index in
-                        Text(store.eventLog[index])
-                            .font(.subheadline)
-                    }
-                    Button(role: .destructive) {
-                        store.clearEventLog()
-                    } label: {
-                        Label("清空记录", systemImage: "trash")
-                    }
-                }
-            } header: {
-                Text("播报记录")
-            } footer: {
-                Text("最近 50 条自动播报和方向切换记录。上车实测时如果哪次触发早了/晚了/误报了，对照这里的时间和站点就能调触发半径。")
-            }
+            eventLogSection
 
             Section {
                 NavigationLink {
@@ -146,6 +126,30 @@ struct SettingsView: View {
         } message: {
             Text(alertMessage ?? "")
         }
+    }
+
+    private var eventLogSection: some View {
+    Section {
+        if store.eventLog.isEmpty {
+            Text("还没有记录。自动发车、自动到站、切换方向会在这里留一条，方便对触发时机。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(store.eventLog.indices, id: \.self) { index in
+                Text(store.eventLog[index])
+                    .font(.subheadline)
+            }
+            Button(role: .destructive) {
+                store.clearEventLog()
+            } label: {
+                Label("清空记录", systemImage: "trash")
+            }
+        }
+    } header: {
+        Text("播报记录")
+    } footer: {
+        Text("最近 50 条自动播报和方向切换记录。上车实测时如果哪次触发早了/晚了/误报了，对照这里的时间和站点就能调触发半径。")
+    }
     }
 
     private func exportConfig() {
