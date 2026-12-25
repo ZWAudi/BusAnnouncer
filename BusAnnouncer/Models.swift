@@ -10,13 +10,28 @@ import UniformTypeIdentifiers
 // MARK: - 播报类型
 
 enum AnnouncementKind {
-    case arrival    // 快到站 / 到站
-    case departure  // 发车
+    case departure   // 发车：从本站发车时播，报下一站
+    case approaching // 即将到站：进入下一站触发范围时自动播
+    case arrival     // 到站：真正到站停稳（或手动点「到站」）时播
+    case terminus    // 终点到站：到达终点停车后播，仅终点站用
 
     var title: String {
         switch self {
-        case .arrival: return "到站"
         case .departure: return "发车"
+        case .approaching: return "即将到站"
+        case .arrival: return "到站"
+        case .terminus: return "终点到站"
+        }
+    }
+
+    /// 这一段没上传时依次回退播哪一段（旧数据只有发车/到站两段，
+    /// 到站音频同时充当即将到站的回退，不丢用户已上传的音频）。
+    var fallbackKinds: [AnnouncementKind] {
+        switch self {
+        case .departure: return [.departure]
+        case .approaching: return [.approaching, .arrival]
+        case .arrival: return [.arrival, .approaching]
+        case .terminus: return [.terminus, .arrival, .approaching]
         }
     }
 }
@@ -104,30 +119,42 @@ struct Station: Codable, Equatable, Identifiable {
     var name: String
     var latitude: Double?
     var longitude: Double?
-    var radius: Double            // 快到站触发半径（米），50–1000，默认 300
-    var arrivalAudio: AnnouncementAudio?    // 去程·快到本站时播
-    var departureAudio: AnnouncementAudio?  // 去程·从本站发车时播（报下一站）
-    var returnArrivalAudio: AnnouncementAudio?    // 返程·快到本站时播
+    var radius: Double            // 即将到站触发半径（米），50–1000，默认 300
+    var departureAudio: AnnouncementAudio?        // 去程·从本站发车时播（报下一站）
+    var approachingAudio: AnnouncementAudio?      // 去程·即将到本站（进入触发范围）时播
+    var arrivalAudio: AnnouncementAudio?          // 去程·真正到本站停稳时播
+    var terminusAudio: AnnouncementAudio?         // 去程·本站是终点、停车后播（仅终点站）
     var returnDepartureAudio: AnnouncementAudio?  // 返程·从本站发车时播（报下一站）
+    var returnApproachingAudio: AnnouncementAudio? // 返程·即将到本站时播
+    var returnArrivalAudio: AnnouncementAudio?    // 返程·真正到本站停稳时播
+    var returnTerminusAudio: AnnouncementAudio?   // 返程·本站是终点、停车后播（仅终点站）
 
     init(id: UUID = UUID(),
          name: String = "",
          latitude: Double? = nil,
          longitude: Double? = nil,
          radius: Double = 300,
-         arrivalAudio: AnnouncementAudio? = nil,
          departureAudio: AnnouncementAudio? = nil,
+         approachingAudio: AnnouncementAudio? = nil,
+         arrivalAudio: AnnouncementAudio? = nil,
+         terminusAudio: AnnouncementAudio? = nil,
+         returnDepartureAudio: AnnouncementAudio? = nil,
+         returnApproachingAudio: AnnouncementAudio? = nil,
          returnArrivalAudio: AnnouncementAudio? = nil,
-         returnDepartureAudio: AnnouncementAudio? = nil) {
+         returnTerminusAudio: AnnouncementAudio? = nil) {
         self.id = id
         self.name = name
         self.latitude = latitude
         self.longitude = longitude
         self.radius = radius
-        self.arrivalAudio = arrivalAudio
         self.departureAudio = departureAudio
-        self.returnArrivalAudio = returnArrivalAudio
+        self.approachingAudio = approachingAudio
+        self.arrivalAudio = arrivalAudio
+        self.terminusAudio = terminusAudio
         self.returnDepartureAudio = returnDepartureAudio
+        self.returnApproachingAudio = returnApproachingAudio
+        self.returnArrivalAudio = returnArrivalAudio
+        self.returnTerminusAudio = returnTerminusAudio
     }
 
     init(from decoder: Decoder) throws {
@@ -137,36 +164,55 @@ struct Station: Codable, Equatable, Identifiable {
         latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
         radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? 300
-        // 旧数据里多出的键（比如 1.0 的 isEnabled）直接忽略，不影响解码
-        arrivalAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .arrivalAudio)
+        // 旧数据里多出的键（比如 1.0 的 isEnabled）直接忽略，不影响解码；
+        // 1.4 新增的即将到站/终点到站键旧数据没有，decodeIfPresent 给 nil，
+        // 播报时按回退链用旧的到站音频，不丢已上传的音频。
         departureAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .departureAudio)
-        returnArrivalAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnArrivalAudio)
+        approachingAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .approachingAudio)
+        arrivalAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .arrivalAudio)
+        terminusAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .terminusAudio)
         returnDepartureAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnDepartureAudio)
+        returnApproachingAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnApproachingAudio)
+        returnArrivalAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnArrivalAudio)
+        returnTerminusAudio = try c.decodeIfPresent(AnnouncementAudio.self, forKey: .returnTerminusAudio)
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, latitude, longitude, radius
-        case arrivalAudio, departureAudio, returnArrivalAudio, returnDepartureAudio
+        case departureAudio, approachingAudio, arrivalAudio, terminusAudio
+        case returnDepartureAudio, returnApproachingAudio, returnArrivalAudio, returnTerminusAudio
     }
 
     /// 某个方向某种播报上传的音频，nil 或未上传都表示没设置。
     func audio(direction: RouteDirection, kind: AnnouncementKind) -> AnnouncementAudio? {
         let result: AnnouncementAudio?
         switch (direction, kind) {
-        case (.outbound, .arrival): result = arrivalAudio
         case (.outbound, .departure): result = departureAudio
-        case (.inbound, .arrival): result = returnArrivalAudio
+        case (.outbound, .approaching): result = approachingAudio
+        case (.outbound, .arrival): result = arrivalAudio
+        case (.outbound, .terminus): result = terminusAudio
         case (.inbound, .departure): result = returnDepartureAudio
+        case (.inbound, .approaching): result = returnApproachingAudio
+        case (.inbound, .arrival): result = returnArrivalAudio
+        case (.inbound, .terminus): result = returnTerminusAudio
         }
         guard let result, result.isSet else { return nil }
         return result
     }
 
-    /// 四处音频已上传几处（站点列表显示完整度用）。
+    /// 八处音频（去程/返程各四种）已上传几处（站点列表显示完整度用）。
     var uploadedAudioCount: Int {
-        let all: [AnnouncementAudio?] = [arrivalAudio, departureAudio,
-                                          returnArrivalAudio, returnDepartureAudio]
+        let all: [AnnouncementAudio?] = [departureAudio, approachingAudio,
+                                          arrivalAudio, terminusAudio,
+                                          returnDepartureAudio, returnApproachingAudio,
+                                          returnArrivalAudio, returnTerminusAudio]
         return all.filter { $0?.isSet == true }.count
+    }
+
+    /// 全部八处音频（孤儿清理等遍历用）。
+    var allAudios: [AnnouncementAudio?] {
+        [departureAudio, approachingAudio, arrivalAudio, terminusAudio,
+         returnDepartureAudio, returnApproachingAudio, returnArrivalAudio, returnTerminusAudio]
     }
 
     var coordinate: CLLocationCoordinate2D? {
@@ -197,10 +243,14 @@ struct Station: Codable, Equatable, Identifiable {
             latitude = nil
             self.longitude = nil
         }
-        if arrivalAudio?.isSet != true { arrivalAudio = nil }
         if departureAudio?.isSet != true { departureAudio = nil }
-        if returnArrivalAudio?.isSet != true { returnArrivalAudio = nil }
+        if approachingAudio?.isSet != true { approachingAudio = nil }
+        if arrivalAudio?.isSet != true { arrivalAudio = nil }
+        if terminusAudio?.isSet != true { terminusAudio = nil }
         if returnDepartureAudio?.isSet != true { returnDepartureAudio = nil }
+        if returnApproachingAudio?.isSet != true { returnApproachingAudio = nil }
+        if returnArrivalAudio?.isSet != true { returnArrivalAudio = nil }
+        if returnTerminusAudio?.isSet != true { returnTerminusAudio = nil }
     }
 }
 
@@ -208,7 +258,7 @@ struct Station: Codable, Equatable, Identifiable {
 
 struct AppSettings: Codable, Equatable {
     var direction: RouteDirection   // 当前方向（去程/返程）
-    var autoAnnounceEnabled: Bool   // 定位快到站自动播报开关
+    var autoAnnounceEnabled: Bool   // 定位自动播报开关（即将到站/到站）
     var autoDepartureBroadcastEnabled: Bool  // 自动发车播报开关（检测起步自动播报下一站，默认开，与到站开关独立）
     var autoDirectionSwitchEnabled: Bool    // 到终点自动切换返程开关（默认开）
     var currentStationID: UUID?     // 当前站（车现在停靠/刚经过的站）
@@ -308,7 +358,10 @@ final class Store: ObservableObject {
     private var lastDistanceToTarget: Double?
     private var decreasingCount = 0              // 距离连续减小的次数
     private var lastSpeedKmh: Double = 0
-    private var triggeredTargetID: UUID?         // 已为这个目标播过，防止重复
+    private var approachedTargetID: UUID?        // 已为这个目标播过「即将到站」，防重复
+    private var closestDistanceToTarget: Double? // 本次接近目标的最近距离（驶离判定用）
+    private var nearTargetSince: Date?           // 持续在站附近（近距离内）的起始时间
+    private var insideTargetRangeSince: Date?    // 持续在触发范围内的起始时间（停留判定用）
     // 自动发车播报的起步检测状态
     private var departureSpeedSince: Date?       // 车速首次达到阈值的时间
     private var departureSpeedPointCount = 0     // 车速达标的连续定位点数
@@ -450,9 +503,7 @@ final class Store: ObservableObject {
     func cleanupOrphanAudioFiles() {
         var referenced: Set<String> = []
         for station in stations {
-            let all: [AnnouncementAudio?] = [station.arrivalAudio, station.departureAudio,
-                                             station.returnArrivalAudio, station.returnDepartureAudio]
-            for audio in all {
+            for audio in station.allAudios {
                 if let audio, audio.isSet {
                     referenced.insert(audio.fileName)
                 }
@@ -586,6 +637,22 @@ final class Store: ObservableObject {
     func uploadedAudio(station: Station, kind: AnnouncementKind,
                        direction: RouteDirection? = nil) -> AnnouncementAudio? {
         station.audio(direction: direction ?? settings.direction, kind: kind)
+    }
+
+    /// 按回退链取实际要播的音频：即将到站缺失用 到站，到站缺失用 即将到站，
+    /// 终点到站缺失用 到站再 即将到站。文件不在手机里的也跳过继续回退。
+    /// 返回实际播的是哪一种（界面/记录说明用），全都没有返回 nil。
+    func resolvedAudio(station: Station, kind: AnnouncementKind,
+                       direction: RouteDirection? = nil)
+        -> (audio: AnnouncementAudio, usedKind: AnnouncementKind)? {
+        for fallback in kind.fallbackKinds {
+            if let audio = uploadedAudio(station: station, kind: fallback,
+                                         direction: direction),
+               audioFileExists(audio) {
+                return (audio, fallback)
+            }
+        }
+        return nil
     }
 
     /// 音频文件在沙盒里的地址（试听/播放用）。
@@ -793,7 +860,10 @@ final class Store: ObservableObject {
         hasLeftTargetRange = false
         lastDistanceToTarget = nil
         decreasingCount = 0
-        triggeredTargetID = nil
+        approachedTargetID = nil
+        closestDistanceToTarget = nil
+        nearTargetSince = nil
+        insideTargetRangeSince = nil
         setAutoArmed(false)
         resetDepartureTracking()
         refreshArmed()
@@ -835,7 +905,7 @@ final class Store: ObservableObject {
         refreshArmed()
     }
 
-    /// 每次定位更新（精度合格）时判定：先看自动发车，再看快到站。
+    /// 每次定位更新（精度合格）时判定：先看自动发车，再看即将到站/到站。
     /// 两个开关相互独立，司机可只开其一。返回是否需要更新区域监控目标。
     @discardableResult
     func evaluateLocation(_ location: CLLocation, engine: AudioEngine) -> Bool {
@@ -884,12 +954,64 @@ final class Store: ObservableObject {
             }
         }
         lastDistanceToTarget = distance
+        if let closest = closestDistanceToTarget {
+            closestDistanceToTarget = min(closest, distance)
+        } else {
+            closestDistanceToTarget = distance
+        }
+        // 近距离（真正到站判定区）：触发半径的 1/3，夹在 40–80 米之间，
+        // 半径设得小也不会小到 GPS 误差都进不去。
+        let nearDistance = min(80, max(40, target.radius / 3))
+        if distance <= nearDistance {
+            if nearTargetSince == nil { nearTargetSince = location.timestamp }
+        } else {
+            nearTargetSince = nil
+        }
+        if distance <= target.radius {
+            if insideTargetRangeSince == nil {
+                insideTargetRangeSince = location.timestamp
+            }
+        } else {
+            insideTargetRangeSince = nil
+        }
 
         let movingToward = speedKmh > 5 && decreasingCount >= 2
         setAutoArmed(settings.enRoute || hasLeftTargetRange || movingToward)
 
-        if autoArmed, distance <= target.radius {
+        // 第一段：进入触发范围先播「即将到站」（缺失回退到站音频），不推进当前站。
+        if approachedTargetID != target.id {
+            if autoArmed, distance <= target.radius {
+                triggerApproaching(target: target, engine: engine)
+            }
+            return false
+        }
+
+        // 第二段：已报即将到站，等真正到站——进入近距离且车速低下来，
+        // 或在近距离/范围内停留够久（站牌坐标有偏差时靠停留兜底）。
+        let nearDwell = nearTargetSince.map {
+            location.timestamp.timeIntervalSince($0)
+        } ?? 0
+        let rangeDwell = insideTargetRangeSince.map {
+            location.timestamp.timeIntervalSince($0)
+        } ?? 0
+        let stoppedNear = distance <= nearDistance
+            && ((lastSpeedValid && speedKmh < 5)
+                || (nearDwell >= 8 && (!lastSpeedValid || speedKmh < 8)))
+        // 站牌坐标有偏差时车停在近距离圈外：150 米内停留够久且停稳也算到站；
+        // 再远的堵车停留不算，避免还没到站就误报。
+        let stoppedInRange = distance <= min(target.radius, 150)
+            && rangeDwell >= 25
+            && (!lastSpeedValid || speedKmh < 3)
+        if stoppedNear || stoppedInRange {
             return triggerArrival(target: target, engine: engine)
+        }
+
+        // 没停稳就驶离了（适停停靠没人下车、或只是路过）：距离重新超过
+        // 触发范围外圈就推进状态，避免卡在这一站；到站音频不再补播
+        // （车都开走了再报到站只会误导），记录里写明。
+        if distance > target.radius + 100,
+           let closest = closestDistanceToTarget, closest <= target.radius {
+            return passStationWithoutStopping(target: target)
         }
         return false
     }
@@ -901,7 +1023,7 @@ final class Store: ObservableObject {
     /// - 刚到站后 20 秒冷却内不自动发车；停站挪动、GPS 漂移、堵车蠕行
     ///   达不到车速+距离双条件，不会误触发。
     /// - 自动发车开关关、但到站自动播报开时：车离开当前站范围只静默进入
-    ///   enRoute（不播发车音频），保证快到站仍能自动播。
+    ///   enRoute（不播发车音频），保证即将到站仍能自动播。
     private func evaluateAutoDeparture(location: CLLocation, speedKmh: Double,
                                        engine: AudioEngine) {
         guard let current = currentStation, let next = nextStation else {
@@ -1011,7 +1133,8 @@ final class Store: ObservableObject {
     }
 
     /// 双保险之二：CLCircularRegion 进入事件（后台/锁屏也能唤醒 App）。
-    /// 返回是否需要更新区域监控目标。
+    /// 区域进入只触发「即将到站」播报，不推进状态；真正到站仍靠持续定位
+    /// 的近距离+停稳判定（或手动点「到站」）。返回是否需要更新区域监控目标。
     @discardableResult
     func evaluateRegionEntry(stationID: UUID, engine: AudioEngine) -> Bool {
         guard settings.autoAnnounceEnabled else { return false }
@@ -1022,36 +1145,94 @@ final class Store: ObservableObject {
         refreshArmed()
         // 区域进入只证明车在范围内，仍要满足防误报武装条件才播；
         // 没武装时等持续定位判定（离开再进来、或发车后）再触发。
-        guard autoArmed else { return false }
-        return triggerArrival(target: target, engine: engine)
+        guard autoArmed, approachedTargetID != target.id else { return false }
+        triggerApproaching(target: target, engine: engine)
+        return false
     }
 
-    /// 快到站触发：播下一站的到站音频（正在播别的就排队等播完），然后推进状态。
-    /// 没上传音频也照样推进状态，只在驾驶页提示。
-    private func triggerArrival(target: Station, engine: AudioEngine) -> Bool {
-        guard triggeredTargetID != target.id else { return false }
-        triggeredTargetID = target.id
-
-        let audio = uploadedAudio(station: target, kind: .arrival)
-        if let audio, audioFileExists(audio) {
-            autoNotice = nil
-            engine.playOrQueue(title: "\(direction.title) · 快到\(target.name)",
-                               tag: .arrival,
-                               fileURL: fileURL(for: audio))
+    /// 即将到站触发：进入触发范围播下一站的即将到站音频
+    /// （缺失回退到站音频，正在播别的就排队），不推进当前站。
+    /// 没上传任何音频也标记已报，驾驶页提示，状态机继续等真正到站。
+    private func triggerApproaching(target: Station, engine: AudioEngine) {
+        guard approachedTargetID != target.id else { return }
+        approachedTargetID = target.id
+        // 区域监控触发时持续定位可能还没记录到圈内距离，
+        // 先记一个圈内最近距离，驶离判定才不会失效。
+        if let closest = closestDistanceToTarget {
+            closestDistanceToTarget = min(closest, target.radius)
         } else {
-            autoNotice = "已快到\(target.name)站，但这站还没上传到站音频，这次没有播报。去「站点」里给它上传。"
+            closestDistanceToTarget = target.radius
         }
-        logEvent("自动到站播报：快到\(target.name)（\(direction.title)）")
+
+        if let resolved = resolvedAudio(station: target, kind: .approaching) {
+            autoNotice = nil
+            engine.playOrQueue(
+                title: "\(direction.title) · 即将到站 \(target.name)",
+                tag: .approaching,
+                fileURL: fileURL(for: resolved.audio))
+            let fallbackNote = resolved.usedKind == .approaching
+                ? "" : "（未上传即将到站音频，用到站音频代替）"
+            logEvent("即将到站播报：\(target.name)（\(direction.title)）\(fallbackNote)")
+        } else {
+            autoNotice = "即将到\(target.name)站，但这站还没上传即将到站/到站音频，这次没有播报。去「站点」里给它上传。"
+            logEvent("即将到站未播报：\(target.name)未上传即将到站/到站音频（\(direction.title)）")
+        }
+    }
+
+    /// 真正到站触发：已报即将到站、车辆在站附近停稳后，
+    /// 播到站音频（终点站播终点到站音频），然后推进状态。
+    /// 回退链：终点→到站→即将到站；普通站 到站→即将到站。
+    /// 没上传任何音频也照样推进状态，只在驾驶页提示，不卡死。
+    private func triggerArrival(target: Station, engine: AudioEngine) -> Bool {
         let isTerminus = stationAfter(target, direction: direction) == nil
+        let kind: AnnouncementKind = isTerminus ? .terminus : .arrival
         let arrivalDirection = direction
+
+        if let resolved = resolvedAudio(station: target, kind: kind) {
+            autoNotice = nil
+            engine.playOrQueue(
+                title: isTerminus
+                    ? "\(direction.title) · 终点站 \(target.name) 到了"
+                    : "\(direction.title) · \(target.name) 到了",
+                tag: isTerminus ? .terminus : .arrival,
+                fileURL: fileURL(for: resolved.audio))
+            let fallbackNote = resolved.usedKind == kind
+                ? "" : "（未上传\(kind.title)音频，用\(resolved.usedKind.title)音频代替）"
+            logEvent(isTerminus
+                ? "终点到站播报：\(target.name)停车后播报（\(direction.title)）\(fallbackNote)"
+                : "到站播报：\(target.name)停稳后播报（\(direction.title)）\(fallbackNote)")
+        } else {
+            autoNotice = isTerminus
+                ? "已到终点\(target.name)站，但这站还没上传终点到站/到站音频，这次没有播报。去「站点」里给它上传。"
+                : "已到\(target.name)站，但这站还没上传到站/即将到站音频，这次没有播报。去「站点」里给它上传。"
+            logEvent(isTerminus
+                ? "终点到站未播报：\(target.name)未上传终点到站/到站音频（\(direction.title)）"
+                : "到站未播报：\(target.name)未上传到站/即将到站音频（\(direction.title)）")
+        }
         advanceToNextStation()
         if isTerminus, settings.autoDirectionSwitchEnabled {
-            // 终点站：到站音频已播（或排队），等播完且停稳/停留后再自动切方向
+            // 终点站：终点音频已播（或排队等即将到站播完），
+            // 等播完且停稳/停留后再自动切方向，不双播、不提前切。
             pendingTerminusStationID = target.id
             pendingTerminusDirection = arrivalDirection
             terminusInsideSince = Date()
             terminusAudioFinished = !engine.isPlaying
         }
+        return true
+    }
+
+    /// 已报即将到站但没停稳就驶离（适停停靠没人下车、路过）：
+    /// 推进状态避免卡死，到站/终点音频不补播，记录写明。
+    /// 终点站驶离不挂待切换（没停车就不切方向），等司机手动点返程。
+    private func passStationWithoutStopping(target: Station) -> Bool {
+        let isTerminus = stationAfter(target, direction: direction) == nil
+        logEvent(isTerminus
+            ? "路过终点\(target.name)未停车：不播终点音频、不自动切方向（\(direction.title)）"
+            : "经过\(target.name)未停稳：已推进到该站，不补播到站音频（\(direction.title)）")
+        autoNotice = isTerminus
+            ? "已路过终点\(target.name)站未停车，没有自动切换方向，需要时手动点返程。"
+            : nil
+        advanceToNextStation()
         return true
     }
 
@@ -1088,7 +1269,7 @@ final class Store: ObservableObject {
     }
 
     /// 终点切换判定。条件（全部满足才切）：
-    /// - 「到终点自动切换返程」和快到站自动播报都开着，当前站就是该终点站；
+    /// - 「到终点自动切换返程」开着，当前站就是该终点站；
     /// - 终点到站音频已播完（没上传音频视为已播完）；
     /// - 车辆已停稳（车速 <3 km/h）或在终点范围内停留约 10 秒，任一满足。
     /// 只是路过终点范围、未停稳未停留就离开（>半径+100 米）：取消待切换，不误切。

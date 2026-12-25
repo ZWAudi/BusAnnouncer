@@ -45,7 +45,8 @@ struct ContentView: View {
 // MARK: - 驾驶主页（大字大按钮，行车中好点）
 //
 // 行车流程：停靠在当前站 → 点「发车」播当前站发车音频（报下一站）→ 前往下一站
-// → 快到下一站自动播到站音频（或手动点「到站」）→ 当前站推进为该站 → 重复。
+// → 进入下一站范围播「即将到站」→ 停稳播「到站」（终点播「终点到站」）
+// → 当前站推进为该站 → 重复。手动点「到站」是备份。
 // 到终点点「返程」：当前站不变成为返程始发站，下一站变成反方向相邻站。
 
 struct DriveView: View {
@@ -316,7 +317,7 @@ struct DriveView: View {
 
     private var emptyStationsCard: some View {
         VStack(spacing: 10) {
-            Text("还没有站点。先按行车顺序添加站点，给每站设好地图位置并上传发车、到站音频。")
+            Text("还没有站点。先按行车顺序添加站点，给每站设好地图位置并上传发车、即将到站、到站、终点到站音频。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -369,7 +370,8 @@ struct DriveView: View {
     }
 
     private var arrivalButton: some View {
-        let isPlaying = engine.isPlaying && engine.playingTag == .arrival
+        let isPlaying = engine.isPlaying
+            && (engine.playingTag == .arrival || engine.playingTag == .terminus)
         return bigButton(title: isPlaying ? "播放中，点击停止" : "到站",
                          subtitle: arrivalSubtitle,
                          icon: isPlaying ? "waveform" : "bus.fill",
@@ -395,7 +397,10 @@ struct DriveView: View {
     private var arrivalSubtitle: String {
         guard store.currentStation != nil else { return "还没有站点" }
         guard let next = store.nextStation else { return "已到终点，点返程切换方向" }
-        return "播 \(next.name) 到站音频（自动播报的备份）"
+        let isTerminus = store.stationAfter(next) == nil
+        return isTerminus
+            ? "播 \(next.name) 终点到站音频（自动播报的备份）"
+            : "播 \(next.name) 到站音频（自动播报的备份）"
     }
 
     private func bigButton(title: String, subtitle: String, icon: String,
@@ -463,8 +468,9 @@ struct DriveView: View {
         }
     }
 
-    /// 点「到站」：手动备份，播下一站到站音频，然后当前站推进为该站。
-    /// 没上传音频只提示，不推进状态。
+    /// 点「到站」：手动备份，播下一站到站音频（下一站是终点时播终点到站
+    /// 音频），按回退链取音频，然后当前站推进为该站。
+    /// 一段都没上传只提示，不推进状态。
     private func playArrival() {
         guard store.currentStation != nil else {
             driveAlert = "还没有站点，先去「站点」里添加。"
@@ -474,19 +480,21 @@ struct DriveView: View {
             driveAlert = "已到终点，点返程切换方向。"
             return
         }
-        guard let audio = store.uploadedAudio(station: next, kind: .arrival) else {
-            driveAlert = "\(next.name)站还没上传到站音频，去「站点」里给它上传。"
-            return
-        }
-        guard store.audioFileExists(audio) else {
-            driveAlert = "\(next.name)站的到站音频文件不在手机里了，去「站点」里重新上传。"
+        let isTerminus = store.stationAfter(next) == nil
+        let kind: AnnouncementKind = isTerminus ? .terminus : .arrival
+        guard let resolved = store.resolvedAudio(station: next, kind: kind) else {
+            driveAlert = isTerminus
+                ? "\(next.name)站还没上传终点到站/到站音频，去「站点」里给它上传。"
+                : "\(next.name)站还没上传到站/即将到站音频，去「站点」里给它上传。"
             return
         }
         store.autoNotice = nil
         let played = engine.play(
-            title: "\(store.direction.title) · 快到\(next.name)",
-            tag: .arrival,
-            fileURL: store.fileURL(for: audio))
+            title: isTerminus
+                ? "\(store.direction.title) · 终点站 \(next.name) 到了"
+                : "\(store.direction.title) · \(next.name) 到了",
+            tag: isTerminus ? .terminus : .arrival,
+            fileURL: store.fileURL(for: resolved.audio))
         if played {
             store.advanceToNextStation()
             store.beginPendingTerminusSwitchIfNeeded()
@@ -565,7 +573,7 @@ struct DriveView: View {
             Text("定位自动播报")
                 .font(.title3.bold())
             Text(store.settings.autoAnnounceEnabled
-                 ? "已开启：快到下一站自动播到站音频"
+                 ? "已开启：进入下一站范围播即将到站，停稳播到站"
                  : "已关闭：只手动点按钮播报")
                 .font(.subheadline)
                 .foregroundStyle(store.settings.autoAnnounceEnabled ? Color.green : Color.secondary)
@@ -677,7 +685,7 @@ struct DriveView: View {
 
     private var autoTriggerText: String {
         if !store.settings.autoAnnounceEnabled {
-            return "快到站自动播报已关：到站手动点「到站」"
+            return "定位自动播报已关：到站手动点「到站」"
         }
         if locationManager.isDenied {
             return "定位权限已关闭，自动播报用不了"
@@ -694,9 +702,9 @@ struct DriveView: View {
             return "等待定位…"
         }
         if store.autoArmed {
-            return "已武装：进入 \(next.name) \(Int(next.radius)) 米内自动播报"
+            return "已武装：进入 \(next.name) \(Int(next.radius)) 米内播即将到站，停稳播到站"
         }
-        return "未武装：发车后（或离开本站范围后）进入 \(next.name) \(Int(next.radius)) 米内自动播报"
+        return "未武装：发车后（或离开本站范围后）进入 \(next.name) \(Int(next.radius)) 米内播即将到站"
     }
 
     private var autoTriggerColor: Color {
@@ -779,7 +787,7 @@ struct DriveView: View {
                 Label("现在是「使用 App 期间」定位，锁屏或切后台后自动播报会停。", systemImage: "location.fill")
                     .font(.subheadline.bold())
                     .foregroundStyle(.orange)
-                Text("改成「始终允许」后，锁屏、后台也能快到站自动播报。App 被手动划掉后仍然无法自动播报，行车时不要划掉。")
+                Text("改成「始终允许」后，锁屏、后台也能即将到站/到站自动播报。App 被手动划掉后仍然无法自动播报，行车时不要划掉。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button("请求「始终允许」") {

@@ -3,8 +3,10 @@ import Foundation
 import AVFoundation
 
 enum PlaybackTag {
-    case arrival
-    case departure
+    case departure   // 发车
+    case approaching // 即将到站
+    case arrival     // 到站
+    case terminus    // 终点到站
     case preview
 }
 
