@@ -609,6 +609,25 @@ final class Store: ObservableObject {
         "3gp", "3gpp", "wmv", "flv", "ts", "mpg", "mpeg",
     ]
 
+    /// 常见音频扩展名（导入校验用）。
+    static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "wav", "aac", "caf", "aiff", "aif", "flac", "ogg", "opus", "amr",
+    ]
+
+    /// 这个文件能不能导入（音频或视频）。文件选择器放宽到所有文件可选，
+    /// 避免视频在「文件」里被置灰点不动；选错类型在这里拦下并明确提示。
+    func isSupportedImportFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if Store.videoExtensions.contains(ext) || Store.audioExtensions.contains(ext) {
+            return true
+        }
+        if let type = UTType(filenameExtension: ext) {
+            return type.conforms(to: .audio) || type.conforms(to: .movie)
+                || type.conforms(to: .video)
+        }
+        return false
+    }
+
     /// 这个文件是不是视频（决定走复制还是提取声音）。
     func isVideoFile(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -622,6 +641,10 @@ final class Store: ObservableObject {
     /// 导入入口：音频直接复制进沙盒；视频提取声音转成 m4a 存入同一目录。
     /// 失败抛中文错误，绝不改动已有音频（草稿没保存前旧音频照常可用）。
     func importAudioOrVideoFile(from url: URL) async throws -> AnnouncementAudio {
+        guard isSupportedImportFile(url) else {
+            throw NSError(domain: "BusAnnouncer", code: 11, userInfo: [
+                NSLocalizedDescriptionKey: "这个文件不是音频也不是视频，没法导入。请选 mp3、m4a、wav 等音频，或 mp4、mov 等视频。"])
+        }
         guard isVideoFile(url) else {
             return try importAudioFile(from: url)
         }

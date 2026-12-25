@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -19,15 +20,23 @@ struct AudioEditorView: View {
     @State private var isImporting = false
     /// 本次导入的是不是视频（决定进度文案和失败提示）
     @State private var importingIsVideo = false
+    /// 相册选中的视频
+    @State private var photoItem: PhotosPickerItem?
 
-    /// 导入选择器允许的类型：音频 + 视频（含 mkv 等系统不一定认的扩展名）
+    /// 导入选择器允许的类型：具体音视频类型 + .item 兜底。
+    /// 只写 .audio/.movie/.video 时，有些视频（尤其从微信等 App 存进「文件」的）
+    /// 类型标识对不上，会在文件列表里被置灰、点了没反应。
+    /// 加 .item 让所有文件都能选，选错类型由代码校验并明确提示。
     private static var importableTypes: [UTType] {
-        var types: [UTType] = [.audio, .movie, .video]
-        for ext in Store.videoExtensions.sorted() {
+        var types: [UTType] = [.audio, .movie, .video,
+                               .mpeg4Movie, .quickTimeMovie, .avi, .mpeg4Audio]
+        let exts = Store.videoExtensions.union(Store.audioExtensions).sorted()
+        for ext in exts {
             if let type = UTType(filenameExtension: ext), !types.contains(type) {
                 types.append(type)
             }
         }
+        types.append(.item)
         return types
     }
 
@@ -61,6 +70,10 @@ struct AudioEditorView: View {
                       allowsMultipleSelection: false) { result in
             handleImport(result)
         }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            handlePhotoImport(item)
+        }
         .alert("提示", isPresented: Binding(
             get: { alertMessage != nil },
             set: { if !$0 { alertMessage = nil } }
@@ -92,8 +105,14 @@ struct AudioEditorView: View {
             Button {
                 showingImporter = true
             } label: {
-                Label(draftAudio?.isSet == true ? "重新上传音频或视频文件" : "上传音频或视频文件",
+                Label(draftAudio?.isSet == true ? "重新从文件选择音频/视频" : "从文件选择音频/视频",
                       systemImage: "folder")
+                    .font(.headline)
+            }
+            .disabled(isImporting)
+            PhotosPicker(selection: $photoItem, matching: .videos) {
+                Label(draftAudio?.isSet == true ? "重新从相册选择视频" : "从相册选择视频",
+                      systemImage: "photo.on.rectangle")
                     .font(.headline)
             }
             .disabled(isImporting)
@@ -103,7 +122,7 @@ struct AudioEditorView: View {
         } header: {
             Text("播报音频")
         } footer: {
-            Text("可导入音频或视频，视频将自动提取声音。音频支持 mp3、m4a、wav、aac，视频支持 mp4、mov 等常见格式，选好后会存一份到 App 里。上传后记得点右上角「保存」。")
+            Text("可导入音频或视频，视频将自动提取声音。相册里的视频点「从相册选择视频」；存在「文件」里的点「从文件选择音频/视频」。音频支持 mp3、m4a、wav、aac，视频支持 mp4、mov 等常见格式。导入后记得点右上角「保存」。")
         }
     }
 
@@ -151,34 +170,77 @@ struct AudioEditorView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         let url: URL
         do {
-            guard let first = try result.get().first else { return }
+            guard let first = try result.get().first else {
+                alertMessage = "没有选到文件，请重新选择。"
+                return
+            }
             url = first
         } catch {
-            alertMessage = "上传失败：\(error.localizedDescription)"
+            // 用户自己取消选择不弹提示；其他失败必须明确告诉司机
+            if (error as? CancellationError) == nil {
+                alertMessage = "打开文件失败：\(error.localizedDescription)"
+            }
             return
         }
-        // 视频提取声音是异步的，先锁住界面显示进度，好了再解锁
+        guard store.isSupportedImportFile(url) else {
+            alertMessage = "这个文件不是音频也不是视频，没法导入。请选 mp3、m4a、wav 等音频，或 mp4、mov 等视频。"
+            return
+        }
+        // 点选瞬间就锁界面显示进度，绝不让司机觉得点了没反应
         isImporting = true
         importingIsVideo = store.isVideoFile(url)
         Task { @MainActor in
             defer { isImporting = false }
+            await finishImport(from: url, displayNameOverride: nil)
+        }
+    }
+
+    /// 从相册选的视频：先把视频文件取到临时目录，再走同一套提取流程。
+    /// 用文件方式传输（不把整个视频读进内存），大视频也不会爆内存。
+    private func handlePhotoImport(_ item: PhotosPickerItem) {
+        isImporting = true
+        importingIsVideo = true
+        Task { @MainActor in
+            defer {
+                isImporting = false
+                photoItem = nil
+            }
             do {
-                let imported = try await store.importAudioOrVideoFile(from: url)
-                // 上传时就验证能播，格式不支持当场告诉司机，
-                // 不要等行车播报时才发现没声音
-                let fileURL = store.fileURL(for: imported)
-                guard let player = try? AVAudioPlayer(contentsOf: fileURL),
-                      player.duration > 0 else {
-                    try? FileManager.default.removeItem(at: fileURL)
-                    alertMessage = importingIsVideo
-                        ? "这个视频提取出的声音播不出来，请换一个视频再试。"
-                        : "这个音频文件播不出来，可能是格式不支持（比如 ogg）。请换成 mp3、m4a、wav 或 aac 再上传。"
+                guard let picked = try await item.loadTransferable(type: PickedVideo.self) else {
+                    alertMessage = "这个视频读不出来，请换一个视频再试。"
                     return
                 }
-                draftAudio = imported
+                defer { try? FileManager.default.removeItem(at: picked.url) }
+                await finishImport(from: picked.url,
+                                   displayNameOverride: "相册视频（已提取声音）")
             } catch {
-                alertMessage = "上传失败：\(error.localizedDescription)"
+                alertMessage = "读取相册视频失败：\(error.localizedDescription)"
             }
+        }
+    }
+
+    /// 导入收尾：提取/复制 → 验证能播 → 更新草稿并明确提示结果。
+    private func finishImport(from url: URL, displayNameOverride: String?) async {
+        do {
+            var imported = try await store.importAudioOrVideoFile(from: url)
+            if let displayNameOverride {
+                imported.displayName = displayNameOverride
+            }
+            // 上传时就验证能播，格式不支持当场告诉司机，
+            // 不要等行车播报时才发现没声音
+            let fileURL = store.fileURL(for: imported)
+            guard let player = try? AVAudioPlayer(contentsOf: fileURL),
+                  player.duration > 0 else {
+                try? FileManager.default.removeItem(at: fileURL)
+                alertMessage = importingIsVideo
+                    ? "这个视频提取出的声音播不出来，请换一个视频再试。"
+                    : "这个音频文件播不出来，可能是格式不支持（比如 ogg）。请换成 mp3、m4a、wav 或 aac 再上传。"
+                return
+            }
+            draftAudio = imported
+            alertMessage = "导入成功：\(imported.displayName)。点右上角「保存」后生效。"
+        } catch {
+            alertMessage = "导入失败：\(error.localizedDescription)"
         }
     }
 
@@ -208,5 +270,24 @@ struct AudioEditorView: View {
         }
         audio = draftAudio
         dismiss()
+    }
+}
+
+/// 相册视频的文件传输包装：把选中视频复制到临时文件，
+/// 避免把整个视频读进内存。临时文件由调用方用完删除。
+private struct PickedVideo: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { video in
+            SentTransferredFile(video.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty
+                ? "mov" : received.file.pathExtension.lowercased()
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("album-video-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: destination)
+            return PickedVideo(url: destination)
+        }
     }
 }
