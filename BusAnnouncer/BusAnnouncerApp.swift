@@ -36,7 +36,7 @@ struct BusAnnouncerApp: App {
         locationManager.onRegionExit = { [weak store] stationID in
             store?.noteRegionExit(stationID: stationID)
         }
-        // 终点到站音频播完后，再判定一次是否自动切换方向。
+        // 终点到达音频播完后，再判定一次是否自动切换方向。
         engine.onPlaybackFinished = { [weak store, weak engine, weak locationManager] in
             guard let store, let engine else { return }
             store.notePlaybackFinished(engine: engine)

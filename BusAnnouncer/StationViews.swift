@@ -18,7 +18,7 @@ struct StationListView: View {
                         .foregroundStyle(.secondary)
                     Text("还没有站点")
                         .font(.title3.bold())
-                    Text("按去程行车顺序添加站点：设好地图位置，\n上传每站的发车、即将到站、到站、终点到站音频。返程站序自动反转。")
+                    Text("按去程行车顺序添加站点：设好地图位置，\n上传每站的出发、即将到达、到达音频。返程站序自动反转。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -102,19 +102,19 @@ struct StationListView: View {
                 }
             }
             if station.hasLocation {
-                Text("位置已设 · 即将到站触发半径 \(Int(station.radius)) 米")
+                Text("位置已设 · 即将到达触发半径 \(Int(station.radius)) 米")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                Text("未设位置，即将到站自动播报用不了")
+                Text("未设位置，即将到达自动播报用不了")
                     .font(.subheadline.bold())
                     .foregroundStyle(.red)
             }
-            Text("音频已上传 \(station.uploadedAudioCount)/8"
-                 + (station.uploadedAudioCount < 8
-                    ? "（去程/返程各：发车、即将到站、到站、终点到站）" : "，齐了"))
+            Text("音频已上传 \(station.uploadedAudioCount)/6"
+                 + (station.uploadedAudioCount < 6
+                    ? "（去程/返程各：出发、即将到达、到达）" : "，齐了"))
                 .font(.subheadline)
-                .foregroundStyle(station.uploadedAudioCount == 8 ? Color.green : Color.orange)
+                .foregroundStyle(station.uploadedAudioCount == 6 ? Color.green : Color.orange)
         }
         .padding(.vertical, 4)
     }
@@ -199,7 +199,7 @@ struct StationEditView: View {
                 LabeledContent("位置", value: String(
                     format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude))
             } else {
-                Text("未设位置，即将到站自动播报用不了。")
+                Text("未设位置，即将到达自动播报用不了。")
                     .font(.headline)
                     .foregroundStyle(.red)
             }
@@ -234,7 +234,7 @@ struct StationEditView: View {
                 }
             }
         } header: {
-            Text("站点位置（即将到站/到站自动播报靠它）")
+            Text("站点位置（即将到达/到站自动播报靠它）")
         } footer: {
             Text("车到站停车时点「用当前位置」最准。地图选点在国内可能有几十到几百米偏差，用地图选点时建议把触发半径设大一点，或到站后再用当前位置校准一次。")
         }
@@ -251,9 +251,9 @@ struct StationEditView: View {
             Slider(value: $draft.radius, in: 50...1000, step: 10)
             radiusOverlapWarning
         } header: {
-            Text("即将到站自动播报范围")
+            Text("即将到达自动播报范围")
         } footer: {
-            Text("车进入这个范围就自动播「即将到站」音频，真正到站停稳后再播「到站」音频（终点站播「终点到站」）。默认 300 米是提前量；站距近就调小，车速快、站距远可以调大。")
+            Text("车进入这个范围就自动播「即将到达」音频，真正到达停稳后再播「到达」音频（终点停车也播「到达」）。默认 300 米是提前量；站距近就调小，车速快、站距远可以调大。")
         }
     }
 
@@ -268,58 +268,50 @@ struct StationEditView: View {
         }
     }
 
-    // MARK: 音频（八处上传：去程/返程各四种，分组标注清楚）
+    // MARK: 音频（六处上传：去程/返程各三种，分组标注清楚）
 
     private var outboundAudioSection: some View {
         Section {
             stationAudioLink(
-                title: "去程·发车（从本站发车时播，报下一站）",
+                title: "去程·出发（从本站出发时播，报下一站）",
                 audio: Binding(get: { draft.departureAudio },
                                set: { draft.departureAudio = $0 }))
             stationAudioLink(
-                title: "去程·即将到站（进入触发范围自动播）",
+                title: "去程·即将到达（进入触发范围自动播）",
                 audio: Binding(get: { draft.approachingAudio },
                                set: { draft.approachingAudio = $0 }))
             stationAudioLink(
-                title: "去程·到站（停稳或手动点到站播）",
+                title: "去程·到达（停稳或手动点到站播）",
                 audio: Binding(get: { draft.arrivalAudio },
                                set: { draft.arrivalAudio = $0 }))
-            stationAudioLink(
-                title: "去程·终点到站（终点停车后播，仅终点站）",
-                audio: Binding(get: { draft.terminusAudio },
-                               set: { draft.terminusAudio = $0 }))
             if isOutboundTerminus {
-                Text("本站是去程终点站：进入范围先播「即将到站」，停车停稳后播「终点到站」（没上传会用到站音频代替），播完自动切换返程。")
+                Text("本站是去程终点站：进入范围先播「即将到达」，停车停稳后播「到达」，播完自动切换返程。")
                     .font(.subheadline.bold())
                     .foregroundStyle(.orange)
             }
         } header: {
             Text("去程音频（上传文件）")
         } footer: {
-            Text("四种音频各播各的时机。哪种没上传会自动用相近的一段代替（即将到站↔到站互替，终点到站用到站代替）；一段都没上传的播报时会提示，不会出声。")
+            Text("每站三种音频：出发、即将到达、到达，各播各的时机。即将到达和到达哪种没上传会自动用另一种代替；一段都没上传的播报时会提示，不会出声。")
         }
     }
 
     private var inboundAudioSection: some View {
         Section {
             stationAudioLink(
-                title: "返程·发车（从本站发车时播，报下一站）",
+                title: "返程·出发（从本站出发时播，报下一站）",
                 audio: Binding(get: { draft.returnDepartureAudio },
                                set: { draft.returnDepartureAudio = $0 }))
             stationAudioLink(
-                title: "返程·即将到站（进入触发范围自动播）",
+                title: "返程·即将到达（进入触发范围自动播）",
                 audio: Binding(get: { draft.returnApproachingAudio },
                                set: { draft.returnApproachingAudio = $0 }))
             stationAudioLink(
-                title: "返程·到站（停稳或手动点到站播）",
+                title: "返程·到达（停稳或手动点到站播）",
                 audio: Binding(get: { draft.returnArrivalAudio },
                                set: { draft.returnArrivalAudio = $0 }))
-            stationAudioLink(
-                title: "返程·终点到站（终点停车后播，仅终点站）",
-                audio: Binding(get: { draft.returnTerminusAudio },
-                               set: { draft.returnTerminusAudio = $0 }))
             if isInboundTerminus {
-                Text("本站是返程终点站：进入范围先播「即将到站」，停车停稳后播「终点到站」（没上传会用到站音频代替），播完自动切换去程。")
+                Text("本站是返程终点站：进入范围先播「即将到达」，停车停稳后播「到达」，播完自动切换去程。")
                     .font(.subheadline.bold())
                     .foregroundStyle(.orange)
             }
@@ -332,13 +324,13 @@ struct StationEditView: View {
         } header: {
             Text("返程音频（上传文件）")
         } footer: {
-            Text("返程站序自动反转，这一组是返程时播的。四种音频两方向常一样，可以先一键复制过来，再单独替换不一样的。复制后记得点右上角「保存」。")
+            Text("返程站序自动反转，这一组是返程时播的。三种音频两方向常一样，可以先一键复制过来，再单独替换不一样的。复制后记得点右上角「保存」。")
         }
     }
 
     private var hasAnyOutboundAudio: Bool {
         let all: [AnnouncementAudio?] = [draft.departureAudio, draft.approachingAudio,
-                                          draft.arrivalAudio, draft.terminusAudio]
+                                          draft.arrivalAudio]
         return all.contains { $0?.isSet == true }
     }
 
@@ -403,19 +395,15 @@ struct StationEditView: View {
         var copied: [String] = []
         if let departure = draft.departureAudio, departure.isSet {
             draft.returnDepartureAudio = departure
-            copied.append("发车")
+            copied.append("出发")
         }
         if let approaching = draft.approachingAudio, approaching.isSet {
             draft.returnApproachingAudio = approaching
-            copied.append("即将到站")
+            copied.append("即将到达")
         }
         if let arrival = draft.arrivalAudio, arrival.isSet {
             draft.returnArrivalAudio = arrival
-            copied.append("到站")
-        }
-        if let terminus = draft.terminusAudio, terminus.isSet {
-            draft.returnTerminusAudio = terminus
-            copied.append("终点到站")
+            copied.append("到达")
         }
         notice = copied.isEmpty
             ? "去程还没有上传音频，先上传再复制。"

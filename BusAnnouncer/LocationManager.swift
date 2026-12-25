@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import CoreLocation
 
-/// 定位：持续定位 + 区域监控双保险，服务「即将到站/到站自动播报」。
+/// 定位：持续定位 + 区域监控双保险，服务「即将到达/到站自动播报」。
 /// - 持续定位：导航级精度、不设距离过滤、系统不自动暂停，车载场景尽量不断流。
 /// - 区域监控：只监控下一站一个 CLCircularRegion，锁屏/后台进入范围也能唤醒 App。
 /// 后台定位需要「始终允许」权限 + Info.plist 的 location 后台模式（已配置）。
@@ -194,7 +194,7 @@ extension LocationManager: CLLocationManagerDelegate {
                          monitoringDidFailFor region: CLRegion?,
                          withError error: Error) {
         // 区域监控失败不弹窗：持续定位判定还在，只在状态区留一行小字
-        let message = "区域监控没挂上，仍靠持续定位判定即将到站。"
+        let message = "区域监控没挂上，仍靠持续定位判定即将到达。"
         if locationError != message {
             locationError = message
         }
