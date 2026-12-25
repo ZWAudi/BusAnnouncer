@@ -2,10 +2,6 @@ import Combine
 import Foundation
 import CoreLocation
 import UIKit
-import SwiftUI
-import AVFoundation
-import CoreMedia
-import UniformTypeIdentifiers
 
 // MARK: - 播报类型
 
