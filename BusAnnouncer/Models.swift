@@ -424,6 +424,7 @@ final class Store: ObservableObject {
     private var pendingTerminusDirection: RouteDirection?
     private var terminusInsideSince: Date?       // 进入终点范围后持续在范围内的起始时间
     private var terminusAudioFinished = false    // 终点到达音频是否已播完
+    private var pendingTerminusRecheck: DispatchWorkItem?  // 无定位更新时定时复查终点切换
     private var lastLocation: CLLocation?
     private var lastSpeedValid = false
 
@@ -649,13 +650,30 @@ final class Store: ObservableObject {
         logEvent("切换方向：\(direction.title)，当前站\(currentStation?.name ?? "无")，下一站\(nextStation?.name ?? "无")")
     }
 
+    /// 终点点「发车」：点发车就是明确要走，不再让司机多点一次返程。
+    /// 自动切换方向（终点变新方向始发站，清掉终点待切换防重复切换），
+    /// 之后按新方向播本站出发音频。只有一个站点时切了也没有下一站，
+    /// 返回 false 由界面说明原因。
+    @discardableResult
+    func switchDirectionForManualDeparture() -> Bool {
+        guard isAtTerminus, stations.count >= 2,
+              let current = currentStation else { return false }
+        toggleDirection()   // 内部已清待切换、重置跟踪
+        let nextName = nextStation?.name ?? "下一站"
+        directionSwitchNotice = "已自动切换\(direction.title)，下一站：\(nextName)"
+        logEvent("终点点发车：\(current.name)自动切换\(direction.title)，下一站\(nextName)")
+        return true
+    }
+
     /// 点「发车」播完音频后调用：进入前往下一站状态。
-    func markDeparted() {
+    func markDeparted(preserveSwitchNotice: Bool = false) {
         guard nextStation != nil else { return }
         if !settings.enRoute {
             settings.enRoute = true
         }
-        directionSwitchNotice = nil
+        if !preserveSwitchNotice {
+            directionSwitchNotice = nil
+        }
         refreshArmed()
     }
 
@@ -1331,20 +1349,21 @@ final class Store: ObservableObject {
             pendingTerminusDirection = arrivalDirection
             terminusInsideSince = Date()
             terminusAudioFinished = !engine.isPlaying
+            schedulePendingTerminusRecheck(engine: engine)
         }
         return true
     }
 
     /// 已报即将到达但没停稳就驶离（适停停靠没人下车、路过）：
     /// 推进状态避免卡死，到达音频不补播，记录写明。
-    /// 终点站驶离不挂待切换（没停车就不切方向），等司机手动点返程。
+    /// 终点站驶离不挂待切换（没停车就不切方向），等司机点「发车」自动切返程。
     private func passStationWithoutStopping(target: Station) -> Bool {
         let isTerminus = stationAfter(target, direction: direction) == nil
         logEvent(isTerminus
             ? "路过终点\(target.name)未停车：不播到达音频、不自动切方向（\(direction.title)）"
             : "经过\(target.name)未停稳：已推进到该站，不补播到达音频（\(direction.title)）")
         autoNotice = isTerminus
-            ? "已路过终点\(target.name)站未停车，没有自动切换方向，需要时手动点返程。"
+            ? "已路过终点\(target.name)站未停车，没有自动切换方向，需要时点「发车」自动切返程。"
             : nil
         advanceToNextStation()
         return true
@@ -1353,6 +1372,8 @@ final class Store: ObservableObject {
     // MARK: 终点自动切换方向
 
     func clearPendingTerminusSwitch() {
+        pendingTerminusRecheck?.cancel()
+        pendingTerminusRecheck = nil
         pendingTerminusStationID = nil
         pendingTerminusDirection = nil
         terminusInsideSince = nil
@@ -1366,13 +1387,30 @@ final class Store: ObservableObject {
 
     /// 手动点「到站」推进到终点时调用：和自动到站一样挂上待切换，
     /// 播完停稳后自动切方向（车不在终点范围内时判定会自动取消）。
-    func beginPendingTerminusSwitchIfNeeded() {
+    func beginPendingTerminusSwitchIfNeeded(engine: AudioEngine? = nil) {
         guard settings.autoDirectionSwitchEnabled,
               isAtTerminus, let current = currentStation else { return }
         pendingTerminusStationID = current.id
         pendingTerminusDirection = direction
         terminusInsideSince = Date()
         terminusAudioFinished = false
+        if let engine {
+            schedulePendingTerminusRecheck(engine: engine)
+        }
+    }
+
+    /// 终点待切换的定时复查：切换判定平时靠定位更新和播完回调驱动，
+    /// 但没定位权限/定位中断时两者都不会再来，停留够久也永远不切，
+    /// 状态就卡在终点。挂一个定时器，停留时长够了自动再判定一次；
+    /// 还不满足就由判定末尾再挂下一轮，切换/取消时统一取消。
+    private func schedulePendingTerminusRecheck(engine: AudioEngine) {
+        pendingTerminusRecheck?.cancel()
+        let work = DispatchWorkItem { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            self.checkPendingTerminusSwitch(location: self.lastLocation, engine: engine)
+        }
+        pendingTerminusRecheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 11, execute: work)
     }
 
     /// 音频自然播完时由 App 入口回调：终点音频播完了就再判定一次切换。
@@ -1407,7 +1445,7 @@ final class Store: ObservableObject {
                                              longitude: coordinate.longitude)
             let distance = location.distance(from: stationLocation)
             if distance > current.radius + 100 {
-                // 路过离开了：不切换，等司机手动点返程或下次真正到终点停靠
+                // 路过离开了：不切换，等司机点「发车」切返程或下次真正到终点停靠
                 clearPendingTerminusSwitch()
                 return
             }
@@ -1429,7 +1467,12 @@ final class Store: ObservableObject {
         // 停留判定要求车速也低下来：半径设得大时慢速穿过范围超过 10 秒
         // 不能误判为停靠终点（车速无效时才只看停留时长）
         let dwelled = dwellSeconds >= 10 && (!lastSpeedValid || lastSpeedKmh < 5)
-        guard terminusAudioFinished, stopped || dwelled else { return }
+        guard terminusAudioFinished, stopped || dwelled else {
+            // 还没满足（音频没播完/没停稳/停留不够）：挂定时复查，
+            // 没有后续定位更新时也不会卡在终点不切换。
+            schedulePendingTerminusRecheck(engine: engine)
+            return
+        }
 
         // 自动切换方向：终点站变反方向始发站，下一站变反方向相邻站，
         // 进入自动发车待命（enRoute=false、清到站冷却），起步再自动播报。

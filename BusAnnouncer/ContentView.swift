@@ -212,7 +212,7 @@ struct DriveView: View {
             let autoSwitchReady = store.settings.autoDirectionSwitchEnabled
             return autoSwitchReady
                 ? "已到终点，停稳后自动切换\(store.direction.opposite.title)"
-                : "已到终点，点\(store.direction.opposite.title)切换方向"
+                : "已到终点，点发车自动切\(store.direction.opposite.title)"
         }
         if store.enRoute, let next = store.nextStation {
             return "前往：\(next.name)"
@@ -393,7 +393,11 @@ struct DriveView: View {
 
     private var departureSubtitle: String {
         guard let current = store.currentStation else { return "还没有站点" }
-        guard let next = store.nextStation else { return "已到终点，点返程切换方向" }
+        guard let next = store.nextStation else {
+            if store.stations.count < 2 { return "只有一个站点，没法发车" }
+            let backNext = store.stationAfter(current, direction: store.direction.opposite)
+            return "已到终点，点发车自动切\(store.direction.opposite.title)，报下一站 \(backNext?.name ?? "")"
+        }
         if store.enRoute {
             return "前往 \(next.name) · 点按重播出发音频"
         }
@@ -402,7 +406,7 @@ struct DriveView: View {
 
     private var arrivalSubtitle: String {
         guard store.currentStation != nil else { return "还没有站点" }
-        guard let next = store.nextStation else { return "已到终点，点返程切换方向" }
+        guard let next = store.nextStation else { return "已到终点，点发车自动切\(store.direction.opposite.title)" }
         let isTerminus = store.stationAfter(next) == nil
         return isTerminus
             ? "播 \(next.name) 到达音频（自动播报的备份）"
@@ -448,31 +452,48 @@ struct DriveView: View {
 
     /// 点「发车」：播当前站出发音频（内容就是报下一站），然后进入前往下一站状态。
     /// 已在前往途中再点是重播，不重复推进。没上传音频只提示，不推进状态。
+    /// 站在终点点发车就是要返程发车：自动切换方向后按新方向播出发音频，
+    /// 不再弹「点返程」让司机多点一次。只有一个站点才提示没法发车。
     private func playDeparture() {
         guard let current = store.currentStation else {
             driveAlert = "还没有站点，先去「站点」里添加。"
             return
         }
+        var switchedAtTerminus = false
+        if store.nextStation == nil {
+            guard store.stations.count >= 2 else {
+                driveAlert = "只有一个站点，没法发车。先去「站点」里至少添加两个站点。"
+                return
+            }
+            switchedAtTerminus = store.switchDirectionForManualDeparture()
+            refreshRegionMonitoring()
+        }
         guard let next = store.nextStation else {
-            driveAlert = "已到终点，点返程切换方向。"
+            driveAlert = "还没有下一站，先去「站点」里检查站点设置。"
             return
         }
         guard let audio = store.uploadedAudio(station: current, kind: .departure) else {
-            driveAlert = "\(current.name)站还没上传出发音频，去「站点」里给它上传。"
+            driveAlert = switchedAtTerminus
+                ? "已自动切换\(store.direction.title)，但\(current.name)站还没上传\(store.direction.title)出发音频，去「站点」里给它上传。"
+                : "\(current.name)站还没上传出发音频，去「站点」里给它上传。"
             return
         }
         guard store.audioFileExists(audio) else {
-            driveAlert = "\(current.name)站的出发音频文件不在手机里了，去「站点」里重新上传。"
+            driveAlert = switchedAtTerminus
+                ? "已自动切换\(store.direction.title)，但\(current.name)站的出发音频文件不在手机里了，去「站点」里重新上传。"
+                : "\(current.name)站的出发音频文件不在手机里了，去「站点」里重新上传。"
             return
         }
         store.autoNotice = nil
-        store.directionSwitchNotice = nil
+        if !switchedAtTerminus {
+            store.directionSwitchNotice = nil
+        }
         let played = engine.play(
             title: "\(store.direction.title) · \(current.name)发车 · 下一站\(next.name)",
             tag: .departure,
             fileURL: store.fileURL(for: audio))
         if played {
-            store.markDeparted()
+            store.markDeparted(preserveSwitchNotice: switchedAtTerminus)
         }
     }
 
@@ -485,7 +506,7 @@ struct DriveView: View {
             return
         }
         guard let next = store.nextStation else {
-            driveAlert = "已到终点，点返程切换方向。"
+            driveAlert = "已到终点，点「发车」就会自动切换\(store.direction.opposite.title)出发。"
             return
         }
         let isTerminus = store.stationAfter(next) == nil
@@ -503,7 +524,7 @@ struct DriveView: View {
             fileURL: store.fileURL(for: resolved.audio))
         if played {
             store.advanceToNextStation()
-            store.beginPendingTerminusSwitchIfNeeded()
+            store.beginPendingTerminusSwitchIfNeeded(engine: engine)
             refreshRegionMonitoring()
         }
     }
@@ -569,9 +590,9 @@ struct DriveView: View {
                 }
                 locationManager.start()
                 store.resetAutoTracking()
-            } else {
-                store.clearPendingTerminusSwitch()
             }
+            // 三个开关相互独立：关定位播报不清终点待切换，
+            // 终点自动切换开着时仍要能切方向。
             refreshRegionMonitoring()
         }
     )) {
@@ -622,7 +643,10 @@ struct DriveView: View {
         get: { store.settings.autoDirectionSwitchEnabled },
         set: { newValue in
             store.settings.autoDirectionSwitchEnabled = newValue
-            if !newValue {
+            if newValue {
+                // 正停在终点时打开：立刻挂上待切换，不用等下次到站。
+                store.beginPendingTerminusSwitchIfNeeded(engine: engine)
+            } else {
                 store.clearPendingTerminusSwitch()
             }
         }
@@ -632,7 +656,7 @@ struct DriveView: View {
                 .font(.title3.bold())
             Text(store.settings.autoDirectionSwitchEnabled
                  ? "已开启：终点播完停稳后自动切方向"
-                 : "已关闭：到终点手动点返程")
+                 : "已关闭：到终点点发车自动切返程")
                 .font(.subheadline)
                 .foregroundStyle(store.settings.autoDirectionSwitchEnabled ? Color.green : Color.secondary)
         }
@@ -699,7 +723,7 @@ struct DriveView: View {
         guard let next = store.nextStation else {
             return store.currentStation == nil
                 ? "还没有站点，无法自动播报"
-                : "已到终点，点返程后自动盯下一站"
+                : "已到终点，点发车自动切\(store.direction.opposite.title)后自动盯下一站"
         }
         guard next.hasLocation(direction: store.direction) else {
             return "下一站 \(next.name) 未设位置，无法自动播报"
@@ -731,7 +755,7 @@ struct DriveView: View {
         guard let current = store.currentStation, let next = store.nextStation else {
             return store.currentStation == nil
                 ? "自动发车：还没有站点"
-                : "自动发车：已到终点，点返程后起步自动播报"
+                : "自动发车：已到终点，点发车自动切\(store.direction.opposite.title)后起步自动播报"
         }
         if store.enRoute {
             return "已发车，前往\(next.name)"
@@ -744,7 +768,7 @@ struct DriveView: View {
 
     private var terminusSwitchText: String {
         guard store.settings.autoDirectionSwitchEnabled else {
-            return "终点自动切换已关：到终点手动点\(store.direction.opposite.title)"
+            return "终点自动切换已关：到终点点发车自动切\(store.direction.opposite.title)"
         }
         if store.isWaitingTerminusSwitch {
             return "已到终点：播完停稳后自动切换\(store.direction.opposite.title)"

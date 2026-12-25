@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var engine: AudioEngine
     @EnvironmentObject private var locationManager: LocationManager
 
     @State private var shareURL: URL?
@@ -25,9 +26,8 @@ struct SettingsView: View {
                             }
                             locationManager.start()
                             store.resetAutoTracking()
-                        } else {
-                            store.clearPendingTerminusSwitch()
                         }
+                        // 三个开关相互独立：关定位播报不清终点待切换。
                         locationManager.updateMonitoredRegion(
                             station: store.nextStation, direction: store.direction, enabled: newValue)
                     }
@@ -51,7 +51,10 @@ struct SettingsView: View {
                     get: { store.settings.autoDirectionSwitchEnabled },
                     set: { newValue in
                         store.settings.autoDirectionSwitchEnabled = newValue
-                        if !newValue {
+                        if newValue {
+                            // 正停在终点时打开：立刻挂上待切换。
+                            store.beginPendingTerminusSwitchIfNeeded(engine: engine)
+                        } else {
                             store.clearPendingTerminusSwitch()
                         }
                     }
