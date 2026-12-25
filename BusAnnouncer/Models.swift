@@ -2,6 +2,10 @@ import Combine
 import Foundation
 import CoreLocation
 import UIKit
+import SwiftUI
+import AVFoundation
+import CoreMedia
+import UniformTypeIdentifiers
 
 // MARK: - 播报类型
 
@@ -212,7 +216,7 @@ struct AppSettings: Codable, Equatable {
     var lastArrivalAt: Date?        // 最近一次到站推进时间，自动发车冷却用
 
     init(direction: RouteDirection = .outbound,
-         autoAnnounceEnabled: Bool = false,
+         autoAnnounceEnabled: Bool = true,
          autoDepartureBroadcastEnabled: Bool = true,
          autoDirectionSwitchEnabled: Bool = true,
          currentStationID: UUID? = nil,
@@ -290,6 +294,8 @@ final class Store: ObservableObject {
     @Published var autoNotice: String?
     /// 终点自动切换方向后的大字提示，显示在驾驶页站点卡。
     @Published var directionSwitchNotice: String?
+    /// 最近的自动播报记录（最新在前，最多 50 条），设置页查看，调触发参数用。
+    @Published private(set) var eventLog: [String] = []
 
     private var isLoaded = false
     /// 数据文件存在但解码失败时为 true：此时绝不清理音频文件（站点列表是空的，
@@ -347,11 +353,37 @@ final class Store: ObservableObject {
     // MARK: 读写
 
     init() {
+        eventLog = UserDefaults.standard.stringArray(forKey: "announcementEventLog") ?? []
         load()
         if !loadFailed {
             cleanupOrphanAudioFiles()
         }
+        // 重启后若正停在终点且终点自动切换开着，重新挂上待切换：
+        // 待切换状态不持久化，上次到终点后 App 被杀/重启也不能丢掉自动切换。
+        // 刚启动没有音频在播，视为终点音频已播完，停稳/停留后即切换。
+        if isAtTerminus {
+            beginPendingTerminusSwitchIfNeeded()
+            if isWaitingTerminusSwitch {
+                terminusAudioFinished = true
+            }
+        }
         isLoaded = true
+    }
+
+    /// 记一条播报记录（自动发车/到站/切方向等），带时间，持久化到 UserDefaults。
+    func logEvent(_ text: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        eventLog.insert("\(formatter.string(from: Date()))  \(text)", at: 0)
+        if eventLog.count > 50 {
+            eventLog = Array(eventLog.prefix(50))
+        }
+        UserDefaults.standard.set(eventLog, forKey: "announcementEventLog")
+    }
+
+    func clearEventLog() {
+        eventLog = []
+        UserDefaults.standard.removeObject(forKey: "announcementEventLog")
     }
 
     /// 站点 id 去重：导入的配置若有重复 id，区域监控和当前站判定会串，
@@ -364,6 +396,9 @@ final class Store: ObservableObject {
                 station.id = UUID()
             }
             seen.insert(station.id)
+            if station.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                station.name = "未命名站点"
+            }
             return station
         }
     }
@@ -377,6 +412,13 @@ final class Store: ObservableObject {
             }
             stations = normalizeStationIDs(decoded.stations)
             settings = decoded.settings
+            if settings.enRoute,
+               let modified = (try? FileManager.default.attributesOfItem(
+                   atPath: dataFileURL.path))?[.modificationDate] as? Date,
+               Date().timeIntervalSince(modified) > 2 * 3600 {
+                settings.enRoute = false
+                autoNotice = "上次行车状态已过期，已重置为停靠状态，请确认当前站。"
+            }
         } catch {
             loadFailed = true
             saveError = "读取已保存的数据失败，已按默认设置打开。原数据文件会先备份再保存新数据。\n\(error.localizedDescription)"
@@ -405,7 +447,7 @@ final class Store: ObservableObject {
 
     /// 删除没有被任何站点引用的音频文件（替换、删除后留下的）。
     /// 「复制去程到返程」后两处共用同一个文件，只要还有一处引用就不会删。
-    private func cleanupOrphanAudioFiles() {
+    func cleanupOrphanAudioFiles() {
         var referenced: Set<String> = []
         for station in stations {
             let all: [AnnouncementAudio?] = [station.arrivalAudio, station.departureAudio,
@@ -490,6 +532,7 @@ final class Store: ObservableObject {
         directionSwitchNotice = nil
         autoNotice = nil
         resetAutoTracking()
+        logEvent("切换方向：\(direction.title)，当前站\(currentStation?.name ?? "无")，下一站\(nextStation?.name ?? "无")")
     }
 
     /// 点「发车」播完音频后调用：进入前往下一站状态。
@@ -550,18 +593,154 @@ final class Store: ObservableObject {
         audioFileURL(fileName: audio.fileName)
     }
 
-    // MARK: 导入音频文件
+    // MARK: 导入音频 / 视频文件
+
+    /// 播报音频大小上限：一般几 MB，超过多半选错了文件。
+    static let maxAudioImportBytes = 50 * 1024 * 1024
+    /// 视频文件大小上限：视频比音频大得多，放宽到 200MB，
+    /// 提取出的声音仍按音频上限把关。
+    static let maxVideoImportBytes = 200 * 1024 * 1024
+
+    /// 常见视频扩展名。有些格式（如 mkv）系统 UTType 不一定认，
+    /// 按扩展名兜底判断，选进来后能不能提取由 AVFoundation 说了算。
+    static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "avi", "mkv", "webm",
+        "3gp", "3gpp", "wmv", "flv", "ts", "mpg", "mpeg",
+    ]
+
+    /// 这个文件是不是视频（决定走复制还是提取声音）。
+    func isVideoFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if Store.videoExtensions.contains(ext) { return true }
+        if let type = UTType(filenameExtension: ext) {
+            return type.conforms(to: .movie) || type.conforms(to: .video)
+        }
+        return false
+    }
+
+    /// 导入入口：音频直接复制进沙盒；视频提取声音转成 m4a 存入同一目录。
+    /// progress 是提取进度（0~1），只对视频有意义，界面据此显示等待提示。
+    /// 失败抛中文错误，绝不改动已有音频（草稿没保存前旧音频照常可用）。
+    func importAudioOrVideoFile(from url: URL,
+                                progress: Binding<Double>? = nil) async throws -> AnnouncementAudio {
+        guard isVideoFile(url) else {
+            return try importAudioFile(from: url)
+        }
+        return try await extractAudioFromVideo(from: url, progress: progress)
+    }
 
     /// 把用户选的音频文件复制进沙盒，返回对应的音频设置。
     func importAudioFile(from url: URL) throws -> AnnouncementAudio {
         let needsScope = url.startAccessingSecurityScopedResource()
         defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
 
+        // 播报音频一般几 MB，超过 50MB 多半选错了文件，拦下来防占满手机存储
+        if let size = (try? FileManager.default.attributesOfItem(
+            atPath: url.path))[.size] as? Int, size > Store.maxAudioImportBytes {
+            throw NSError(domain: "BusAnnouncer", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "这个音频文件太大了（超过 50MB），播报音频一般只有几 MB，请确认选对了文件。"])
+        }
         let ext = url.pathExtension.isEmpty ? "m4a" : url.pathExtension.lowercased()
         let fileName = "\(UUID().uuidString).\(ext)"
         let destination = audioFileURL(fileName: fileName)
         try FileManager.default.copyItem(at: url, to: destination)
         return AnnouncementAudio(fileName: fileName, displayName: url.lastPathComponent)
+    }
+
+    /// 从视频里提取声音：只取第一条音轨，导出 m4a（AAC）存进音频目录，
+    /// 命名规则与上传音频一致（UUID.m4a），后续试听/保存/播报走同一套流程。
+    private func extractAudioFromVideo(from url: URL,
+                                       progress: Binding<Double>?) async throws -> AnnouncementAudio {
+        let needsScope = url.startAccessingSecurityScopedResource()
+        defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
+
+        if let size = (try? FileManager.default.attributesOfItem(
+            atPath: url.path))[.size] as? Int, size > Store.maxVideoImportBytes {
+            throw NSError(domain: "BusAnnouncer", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频太大了（超过 200MB），请先剪短一点再导入。"])
+        }
+
+        let asset = AVURLAsset(url: url)
+        let audioTracks: [AVAssetTrack]
+        do {
+            audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        } catch {
+            throw NSError(domain: "BusAnnouncer", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频读不出来，可能是格式不支持。请换成 mp4 或 mov 视频再试。"])
+        }
+        guard let audioTrack = audioTracks.first else {
+            throw NSError(domain: "BusAnnouncer", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频没有声音，没法提取。请换一个有声音的视频。"])
+        }
+        let duration = try await asset.load(.duration)
+        guard duration.seconds > 0 else {
+            throw NSError(domain: "BusAnnouncer", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频读不出来，可能是格式不支持。请换成 mp4 或 mov 视频再试。"])
+        }
+
+        // 只把音轨放进合成里再导出，保证导出的是纯声音、没有画面
+        let composition = AVMutableComposition()
+        guard let compositionTrack = composition.addMutableTrack(
+            withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw NSError(domain: "BusAnnouncer", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "提取视频声音失败，请换一个视频再试。"])
+        }
+        do {
+            try compositionTrack.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration),
+                of: audioTrack, at: .zero)
+        } catch {
+            throw NSError(domain: "BusAnnouncer", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的音轨格式不支持。请换成 mp4 或 mov 视频再试。"])
+        }
+
+        guard let exportSession = AVAssetExportSession(
+            asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
+            throw NSError(domain: "BusAnnouncer", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "提取视频声音失败，请换一个视频再试。"])
+        }
+
+        // 先导出到临时文件，成功且大小合格才搬进音频目录，
+        // 失败不留半截文件，已有音频不受影响
+        let fileName = "\(UUID().uuidString).m4a"
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("extract-\(fileName)")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        exportSession.outputURL = tempURL
+        exportSession.outputFileType = .m4a
+        exportSession.shouldOptimizeForNetworkUse = false
+
+        // 轮询导出进度给界面显示，导出结束就停
+        let progressTask = Task {
+            while exportSession.status == .waiting || exportSession.status == .exporting {
+                let value = Double(exportSession.progress)
+                DispatchQueue.main.async { progress?.wrappedValue = value }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        defer { progressTask.cancel() }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            exportSession.exportAsynchronously {
+                continuation.resume()
+            }
+        }
+        DispatchQueue.main.async { progress?.wrappedValue = 1 }
+
+        guard exportSession.status == .completed else {
+            throw NSError(domain: "BusAnnouncer", code: 9, userInfo: [
+                NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的格式不支持。请换成 mp4 或 mov 视频再试。"])
+        }
+        if let size = (try? FileManager.default.attributesOfItem(
+            atPath: tempURL.path))[.size] as? Int, size > Store.maxAudioImportBytes {
+            throw NSError(domain: "BusAnnouncer", code: 10, userInfo: [
+                NSLocalizedDescriptionKey: "这个视频太长了，提取出的声音超过 50MB。请先把视频剪短一点再导入。"])
+        }
+        let destination = audioFileURL(fileName: fileName)
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        return AnnouncementAudio(
+            fileName: fileName,
+            displayName: "\(url.lastPathComponent)（已提取声音）")
     }
 
     // MARK: 配置导出 / 导入（只含站点和设置，不含音频文件）
@@ -606,7 +785,7 @@ final class Store: ObservableObject {
         lastDistanceToTarget = nil
         decreasingCount = 0
         triggeredTargetID = nil
-        autoArmed = false
+        setAutoArmed(false)
         resetDepartureTracking()
         refreshArmed()
     }
@@ -618,16 +797,22 @@ final class Store: ObservableObject {
         lastDistanceFromCurrent = nil
     }
 
+    private func setAutoArmed(_ armed: Bool) {
+        if autoArmed != armed {
+            autoArmed = armed
+        }
+    }
+
     /// 已发车（enRoute）本身就是武装条件之一；界面开关变化后也刷新显示。
     func refreshArmed() {
         if settings.enRoute, nextStation != nil {
-            autoArmed = true
+            setAutoArmed(true)
         } else if hasLeftTargetRange {
-            autoArmed = true
+            setAutoArmed(true)
         } else if lastSpeedKmh > 5 && decreasingCount >= 2 {
-            autoArmed = true
+            setAutoArmed(true)
         } else {
-            autoArmed = false
+            setAutoArmed(false)
         }
     }
 
@@ -645,7 +830,8 @@ final class Store: ObservableObject {
     /// 两个开关相互独立，司机可只开其一。返回是否需要更新区域监控目标。
     @discardableResult
     func evaluateLocation(_ location: CLLocation, engine: AudioEngine) -> Bool {
-        guard settings.autoAnnounceEnabled || settings.autoDepartureBroadcastEnabled else {
+        guard settings.autoAnnounceEnabled || settings.autoDepartureBroadcastEnabled
+                || settings.autoDirectionSwitchEnabled else {
             clearPendingTerminusSwitch()
             return false
         }
@@ -671,7 +857,7 @@ final class Store: ObservableObject {
 
         guard settings.autoAnnounceEnabled else { return false }
         guard let target, let coordinate = target.coordinate else {
-            autoArmed = false
+            setAutoArmed(false)
             return false
         }
         let targetLocation = CLLocation(latitude: coordinate.latitude,
@@ -691,7 +877,7 @@ final class Store: ObservableObject {
         lastDistanceToTarget = distance
 
         let movingToward = speedKmh > 5 && decreasingCount >= 2
-        autoArmed = settings.enRoute || hasLeftTargetRange || movingToward
+        setAutoArmed(settings.enRoute || hasLeftTargetRange || movingToward)
 
         if autoArmed, distance <= target.radius {
             return triggerArrival(target: target, engine: engine)
@@ -721,14 +907,22 @@ final class Store: ObservableObject {
             distanceFromCurrent = location.distance(from: currentLocation)
         }
 
-        // 静默离站兜底：已离开当前站范围就进入 enRoute。
-        // 自动发车开时若还没来得及播（车速判定没凑满）也走这里，但不补播，
-        // 避免车开远了才突然报下一站；正常起步会在离开 60 米时先触发播报。
+        // 离站兜底：已离开当前站范围且车确实在动（>5 km/h）才进入 enRoute。
+        // 必须带车速门槛：车停在下一站附近、当前站还停留在上一站时开 App，
+        // 无条件 enRoute 会武装到站判定，停着就误播到站并推进状态。
+        // 自动发车开着时这里补播发车音频（慢起步车速判定没凑满的情况，
+        // 晚报下一站也比不报强）；只开到站自动播报时静默进入 enRoute。
         if let distanceFromCurrent,
-           distanceFromCurrent > max(200, current.radius) {
-            settings.enRoute = true
-            resetDepartureTracking()
-            refreshArmed()
+           distanceFromCurrent > max(200, current.radius),
+           speedKmh > 5 {
+            if settings.autoDepartureBroadcastEnabled {
+                triggerAutoDeparture(current: current, next: next, engine: engine)
+            } else if settings.autoAnnounceEnabled {
+                settings.enRoute = true
+                resetDepartureTracking()
+                refreshArmed()
+                logEvent("已离开\(current.name)站范围，进入前往\(next.name)状态（未播发车音频）")
+            }
             return
         }
 
@@ -802,6 +996,7 @@ final class Store: ObservableObject {
         }
         settings.enRoute = true
         refreshArmed()
+        logEvent("自动发车：\(current.name) → 下一站\(next.name)")
     }
 
     /// 双保险之二：CLCircularRegion 进入事件（后台/锁屏也能唤醒 App）。
@@ -835,6 +1030,7 @@ final class Store: ObservableObject {
         } else {
             autoNotice = "已快到\(target.name)站，但这站还没上传到站音频，这次没有播报。去「站点」里给它上传。"
         }
+        logEvent("自动到站播报：快到\(target.name)（\(direction.title)）")
         let isTerminus = stationAfter(target, direction: direction) == nil
         let arrivalDirection = direction
         advanceToNextStation()
@@ -865,7 +1061,7 @@ final class Store: ObservableObject {
     /// 手动点「到站」推进到终点时调用：和自动到站一样挂上待切换，
     /// 播完停稳后自动切方向（车不在终点范围内时判定会自动取消）。
     func beginPendingTerminusSwitchIfNeeded() {
-        guard settings.autoDirectionSwitchEnabled, settings.autoAnnounceEnabled,
+        guard settings.autoDirectionSwitchEnabled,
               isAtTerminus, let current = currentStation else { return }
         pendingTerminusStationID = current.id
         pendingTerminusDirection = direction
@@ -888,7 +1084,7 @@ final class Store: ObservableObject {
     func checkPendingTerminusSwitch(location: CLLocation?, engine: AudioEngine) {
         guard let stationID = pendingTerminusStationID,
               let arrivalDirection = pendingTerminusDirection else { return }
-        guard settings.autoDirectionSwitchEnabled, settings.autoAnnounceEnabled,
+        guard settings.autoDirectionSwitchEnabled,
               direction == arrivalDirection,
               currentStation?.id == stationID, isAtTerminus else {
             clearPendingTerminusSwitch()
@@ -925,7 +1121,7 @@ final class Store: ObservableObject {
         let stopped = lastSpeedValid && lastSpeedKmh < 3
         // 停留判定要求车速也低下来：半径设得大时慢速穿过范围超过 10 秒
         // 不能误判为停靠终点（车速无效时才只看停留时长）
-        let dwelled = dwellSeconds >= 10 && (!lastSpeedValid || lastSpeedKmh < 10)
+        let dwelled = dwellSeconds >= 10 && (!lastSpeedValid || lastSpeedKmh < 5)
         guard terminusAudioFinished, stopped || dwelled else { return }
 
         // 自动切换方向：终点站变反方向始发站，下一站变反方向相邻站，

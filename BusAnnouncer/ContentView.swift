@@ -54,6 +54,7 @@ struct DriveView: View {
     @EnvironmentObject private var locationManager: LocationManager
     @Binding var selectedTab: Int
     @State private var driveAlert: String?
+    @State private var showingDirectionConfirm = false
 
     var body: some View {
         ScrollView {
@@ -94,7 +95,8 @@ struct DriveView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .onChange(of: store.nextStation?.id) { _, _ in
+        .onChange(of: store.nextStation) { _, _ in
+            // 下一站换了、或它的位置/半径被改过，区域监控都要重新挂
             refreshRegionMonitoring()
         }
         .onChange(of: store.settings.autoAnnounceEnabled) { _, _ in
@@ -195,7 +197,6 @@ struct DriveView: View {
                 return "已到终点，停稳后自动切换\(store.direction.opposite.title)"
             }
             let autoSwitchReady = store.settings.autoDirectionSwitchEnabled
-                && store.settings.autoAnnounceEnabled
             return autoSwitchReady
                 ? "已到终点，停稳后自动切换\(store.direction.opposite.title)"
                 : "已到终点，点\(store.direction.opposite.title)切换方向"
@@ -231,15 +232,13 @@ struct DriveView: View {
         let direction = store.direction
         let color: Color = direction == .outbound ? .indigo : .orange
         return Button {
-            // 正在播报先停下再切换，切换本身不自动播放，避免打断/误播
-            if engine.isPlaying {
-                engine.stop()
+            // 正在前往下一站时点按多半是误触（终点停靠时切换才是正常操作），
+            // 先弹确认；停靠/终点时直接切换，不多一步。
+            if store.enRoute {
+                showingDirectionConfirm = true
+            } else {
+                performDirectionToggle()
             }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                store.toggleDirection()
-            }
-            refreshRegionMonitoring()
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: direction.systemImage)
@@ -268,6 +267,28 @@ struct DriveView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("当前\(direction.title)，点按切换到\(direction.opposite.title)")
+        .confirmationDialog(
+            "正在前往\(store.nextStation?.name ?? "下一站")，确定切换到\(store.direction.opposite.title)吗？",
+            isPresented: $showingDirectionConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("切换到\(store.direction.opposite.title)", role: .destructive) {
+                performDirectionToggle()
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func performDirectionToggle() {
+        // 正在播报先停下再切换，切换本身不自动播放，避免打断/误播
+        if engine.isPlaying {
+            engine.stop()
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            store.toggleDirection()
+        }
+        refreshRegionMonitoring()
     }
 
     private var directionSubtitle: String {
@@ -574,7 +595,8 @@ struct DriveView: View {
             .tint(.green)
             .scaleEffect(1.05, anchor: .leading)
 
-            if store.settings.autoAnnounceEnabled || store.settings.autoDepartureBroadcastEnabled {
+            if store.settings.autoAnnounceEnabled || store.settings.autoDepartureBroadcastEnabled
+                || store.settings.autoDirectionSwitchEnabled {
                 Divider()
                 autoStatusRows
             }
@@ -607,6 +629,12 @@ struct DriveView: View {
             Label("距下一站：\(distanceToNextText)", systemImage: "mappin.and.ellipse")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if let accuracy = locationManager.location?.horizontalAccuracy, accuracy >= 0 {
+                Label("定位精度：±\(Int(accuracy.rounded())) 米\(accuracy > 50 ? "（偏差大，触发可能不准）" : "")",
+                      systemImage: "scope")
+                    .font(.subheadline)
+                    .foregroundStyle(accuracy > 50 ? Color.orange : Color.secondary)
+            }
             if let error = locationManager.locationError {
                 Text(error)
                     .font(.footnote)
