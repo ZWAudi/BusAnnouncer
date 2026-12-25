@@ -593,40 +593,10 @@ final class Store: ObservableObject {
         audioFileURL(fileName: audio.fileName)
     }
 
-    // MARK: 导入音频 / 视频文件
+    // MARK: 导入音频文件（视频导入临时禁用，二分定位编译失败，备份见 docs/video-import-backup.swift.txt）
 
     /// 播报音频大小上限：一般几 MB，超过多半选错了文件。
     static let maxAudioImportBytes = 50 * 1024 * 1024
-    /// 视频文件大小上限：视频比音频大得多，放宽到 200MB，
-    /// 提取出的声音仍按音频上限把关。
-    static let maxVideoImportBytes = 200 * 1024 * 1024
-
-    /// 常见视频扩展名。有些格式（如 mkv）系统 UTType 不一定认，
-    /// 按扩展名兜底判断，选进来后能不能提取由 AVFoundation 说了算。
-    static let videoExtensions: Set<String> = [
-        "mp4", "mov", "m4v", "avi", "mkv", "webm",
-        "3gp", "3gpp", "wmv", "flv", "ts", "mpg", "mpeg",
-    ]
-
-    /// 这个文件是不是视频（决定走复制还是提取声音）。
-    func isVideoFile(_ url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        if Store.videoExtensions.contains(ext) { return true }
-        if let type = UTType(filenameExtension: ext) {
-            return type.conforms(to: .movie) || type.conforms(to: .video)
-        }
-        return false
-    }
-
-    /// 导入入口：音频直接复制进沙盒；视频提取声音转成 m4a 存入同一目录。
-    /// 失败抛中文错误，绝不改动已有音频（草稿没保存前旧音频照常可用）。
-    func importAudioOrVideoFile(from url: URL) async throws -> AnnouncementAudio {
-        guard isVideoFile(url) else {
-            return try importAudioFile(from: url)
-        }
-        return try await extractAudioFromVideo(from: url)
-    }
-
     /// 把用户选的音频文件复制进沙盒，返回对应的音频设置。
     func importAudioFile(from url: URL) throws -> AnnouncementAudio {
         let needsScope = url.startAccessingSecurityScopedResource()
@@ -643,89 +613,6 @@ final class Store: ObservableObject {
         let destination = audioFileURL(fileName: fileName)
         try FileManager.default.copyItem(at: url, to: destination)
         return AnnouncementAudio(fileName: fileName, displayName: url.lastPathComponent)
-    }
-
-    /// 从视频里提取声音：只取第一条音轨，导出 m4a（AAC）存进音频目录，
-    /// 命名规则与上传音频一致（UUID.m4a），后续试听/保存/播报走同一套流程。
-    private func extractAudioFromVideo(from url: URL) async throws -> AnnouncementAudio {
-        let needsScope = url.startAccessingSecurityScopedResource()
-        defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
-
-        if let size = (try? FileManager.default.attributesOfItem(
-            atPath: url.path))[.size] as? Int, size > Store.maxVideoImportBytes {
-            throw NSError(domain: "BusAnnouncer", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "这个视频太大了（超过 200MB），请先剪短一点再导入。"])
-        }
-
-        let asset = AVURLAsset(url: url)
-        let audioTracks: [AVAssetTrack]
-        do {
-            audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        } catch {
-            throw NSError(domain: "BusAnnouncer", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "这个视频读不出来，可能是格式不支持。请换成 mp4 或 mov 视频再试。"])
-        }
-        guard let audioTrack = audioTracks.first else {
-            throw NSError(domain: "BusAnnouncer", code: 4, userInfo: [
-                NSLocalizedDescriptionKey: "这个视频没有声音，没法提取。请换一个有声音的视频。"])
-        }
-        let duration: CMTime = try await asset.load(.duration)
-        guard duration.isValid, duration.seconds.isFinite, duration.seconds > 0 else {
-            throw NSError(domain: "BusAnnouncer", code: 5, userInfo: [
-                NSLocalizedDescriptionKey: "这个视频读不出来，可能是格式不支持。请换成 mp4 或 mov 视频再试。"])
-        }
-
-        // 只把音轨放进合成里再导出，保证导出的是纯声音、没有画面
-        let composition = AVMutableComposition()
-        guard let compositionTrack = composition.addMutableTrack(
-            withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw NSError(domain: "BusAnnouncer", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "提取视频声音失败，请换一个视频再试。"])
-        }
-        do {
-            try compositionTrack.insertTimeRange(
-                CMTimeRange(start: .zero, duration: duration),
-                of: audioTrack, at: .zero)
-        } catch {
-            throw NSError(domain: "BusAnnouncer", code: 7, userInfo: [
-                NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的音轨格式不支持。请换成 mp4 或 mov 视频再试。"])
-        }
-
-        guard let exportSession = AVAssetExportSession(
-            asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
-            throw NSError(domain: "BusAnnouncer", code: 8, userInfo: [
-                NSLocalizedDescriptionKey: "提取视频声音失败，请换一个视频再试。"])
-        }
-
-        // 先导出到临时文件，成功且大小合格才搬进音频目录，
-        // 失败不留半截文件，已有音频不受影响
-        let fileName = "\(UUID().uuidString).m4a"
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("extract-\(fileName)")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-        exportSession.outputURL = tempURL
-        exportSession.outputFileType = .m4a
-        exportSession.shouldOptimizeForNetworkUse = false
-
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            exportSession.exportAsynchronously {
-                continuation.resume()
-            }
-        }
-        guard exportSession.status == .completed else {
-            throw NSError(domain: "BusAnnouncer", code: 9, userInfo: [
-                NSLocalizedDescriptionKey: "提取视频声音失败，可能是这个视频的格式不支持。请换成 mp4 或 mov 视频再试。"])
-        }
-        if let size = (try? FileManager.default.attributesOfItem(
-            atPath: tempURL.path))[.size] as? Int, size > Store.maxAudioImportBytes {
-            throw NSError(domain: "BusAnnouncer", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "这个视频太长了，提取出的声音超过 50MB。请先把视频剪短一点再导入。"])
-        }
-        let destination = audioFileURL(fileName: fileName)
-        try FileManager.default.moveItem(at: tempURL, to: destination)
-        return AnnouncementAudio(
-            fileName: fileName,
-            displayName: "\(url.lastPathComponent)（已提取声音）")
     }
 
     // MARK: 配置导出 / 导入（只含站点和设置，不含音频文件）
