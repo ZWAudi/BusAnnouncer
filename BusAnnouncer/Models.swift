@@ -653,7 +653,7 @@ final class Store: ObservableObject {
         lastDistanceToTarget = nil
         decreasingCount = 0
         triggeredTargetID = nil
-        setAutoArmed(false)
+        autoArmed = false
         resetDepartureTracking()
         refreshArmed()
     }
@@ -665,22 +665,16 @@ final class Store: ObservableObject {
         lastDistanceFromCurrent = nil
     }
 
-    private func setAutoArmed(_ armed: Bool) {
-        if autoArmed != armed {
-            autoArmed = armed
-        }
-    }
-
     /// 已发车（enRoute）本身就是武装条件之一；界面开关变化后也刷新显示。
     func refreshArmed() {
         if settings.enRoute, nextStation != nil {
-            setAutoArmed(true)
+            autoArmed = true
         } else if hasLeftTargetRange {
-            setAutoArmed(true)
+            autoArmed = true
         } else if lastSpeedKmh > 5 && decreasingCount >= 2 {
-            setAutoArmed(true)
+            autoArmed = true
         } else {
-            setAutoArmed(false)
+            autoArmed = false
         }
     }
 
@@ -698,8 +692,7 @@ final class Store: ObservableObject {
     /// 两个开关相互独立，司机可只开其一。返回是否需要更新区域监控目标。
     @discardableResult
     func evaluateLocation(_ location: CLLocation, engine: AudioEngine) -> Bool {
-        guard settings.autoAnnounceEnabled || settings.autoDepartureBroadcastEnabled
-                || settings.autoDirectionSwitchEnabled else {
+        guard settings.autoAnnounceEnabled || settings.autoDepartureBroadcastEnabled else {
             clearPendingTerminusSwitch()
             return false
         }
@@ -725,7 +718,7 @@ final class Store: ObservableObject {
 
         guard settings.autoAnnounceEnabled else { return false }
         guard let target, let coordinate = target.coordinate else {
-            setAutoArmed(false)
+            autoArmed = false
             return false
         }
         let targetLocation = CLLocation(latitude: coordinate.latitude,
@@ -745,7 +738,7 @@ final class Store: ObservableObject {
         lastDistanceToTarget = distance
 
         let movingToward = speedKmh > 5 && decreasingCount >= 2
-        setAutoArmed(settings.enRoute || hasLeftTargetRange || movingToward)
+        autoArmed = settings.enRoute || hasLeftTargetRange || movingToward
 
         if autoArmed, distance <= target.radius {
             return triggerArrival(target: target, engine: engine)
@@ -775,22 +768,14 @@ final class Store: ObservableObject {
             distanceFromCurrent = location.distance(from: currentLocation)
         }
 
-        // 离站兜底：已离开当前站范围且车确实在动（>5 km/h）才进入 enRoute。
-        // 必须带车速门槛：车停在下一站附近、当前站还停留在上一站时开 App，
-        // 无条件 enRoute 会武装到站判定，停着就误播到站并推进状态。
-        // 自动发车开着时这里补播发车音频（慢起步车速判定没凑满的情况，
-        // 晚报下一站也比不报强）；只开到站自动播报时静默进入 enRoute。
+        // 静默离站兜底：已离开当前站范围就进入 enRoute。
+        // 自动发车开时若还没来得及播（车速判定没凑满）也走这里，但不补播，
+        // 避免车开远了才突然报下一站；正常起步会在离开 60 米时先触发播报。
         if let distanceFromCurrent,
-           distanceFromCurrent > max(200, current.radius),
-           speedKmh > 5 {
-            if settings.autoDepartureBroadcastEnabled {
-                triggerAutoDeparture(current: current, next: next, engine: engine)
-            } else if settings.autoAnnounceEnabled {
-                settings.enRoute = true
-                resetDepartureTracking()
-                refreshArmed()
-                logEvent("已离开\(current.name)站范围，进入前往\(next.name)状态（未播发车音频）")
-            }
+           distanceFromCurrent > max(200, current.radius) {
+            settings.enRoute = true
+            resetDepartureTracking()
+            refreshArmed()
             return
         }
 
@@ -799,13 +784,11 @@ final class Store: ObservableObject {
             return
         }
         // 刚到站冷却：上下客期间车辆挪动不算发车
-        if let lastArrivalAt = settings.lastArrivalAt {
-            let sinceArrival = location.timestamp.timeIntervalSince(lastArrivalAt)
-            if sinceArrival >= 0, sinceArrival < 20 {
-                resetDepartureTracking()
-                lastDistanceFromCurrent = distanceFromCurrent
-                return
-            }
+        if let lastArrivalAt = settings.lastArrivalAt,
+           (0..<20).contains(location.timestamp.timeIntervalSince(lastArrivalAt)) {
+            resetDepartureTracking()
+            lastDistanceFromCurrent = distanceFromCurrent
+            return
         }
 
         let hasLocation = distanceFromCurrent != nil
@@ -866,7 +849,6 @@ final class Store: ObservableObject {
         }
         settings.enRoute = true
         refreshArmed()
-        logEvent("自动发车：\(current.name) → 下一站\(next.name)")
     }
 
     /// 双保险之二：CLCircularRegion 进入事件（后台/锁屏也能唤醒 App）。
@@ -900,7 +882,6 @@ final class Store: ObservableObject {
         } else {
             autoNotice = "已快到\(target.name)站，但这站还没上传到站音频，这次没有播报。去「站点」里给它上传。"
         }
-        logEvent("自动到站播报：快到\(target.name)（\(direction.title)）")
         let isTerminus = stationAfter(target, direction: direction) == nil
         let arrivalDirection = direction
         advanceToNextStation()
@@ -931,7 +912,7 @@ final class Store: ObservableObject {
     /// 手动点「到站」推进到终点时调用：和自动到站一样挂上待切换，
     /// 播完停稳后自动切方向（车不在终点范围内时判定会自动取消）。
     func beginPendingTerminusSwitchIfNeeded() {
-        guard settings.autoDirectionSwitchEnabled,
+        guard settings.autoDirectionSwitchEnabled, settings.autoAnnounceEnabled,
               isAtTerminus, let current = currentStation else { return }
         pendingTerminusStationID = current.id
         pendingTerminusDirection = direction
@@ -954,7 +935,7 @@ final class Store: ObservableObject {
     func checkPendingTerminusSwitch(location: CLLocation?, engine: AudioEngine) {
         guard let stationID = pendingTerminusStationID,
               let arrivalDirection = pendingTerminusDirection else { return }
-        guard settings.autoDirectionSwitchEnabled,
+        guard settings.autoDirectionSwitchEnabled, settings.autoAnnounceEnabled,
               direction == arrivalDirection,
               currentStation?.id == stationID, isAtTerminus else {
             clearPendingTerminusSwitch()
@@ -991,7 +972,7 @@ final class Store: ObservableObject {
         let stopped = lastSpeedValid && lastSpeedKmh < 3
         // 停留判定要求车速也低下来：半径设得大时慢速穿过范围超过 10 秒
         // 不能误判为停靠终点（车速无效时才只看停留时长）
-        let dwelled = dwellSeconds >= 10 && (!lastSpeedValid || lastSpeedKmh < 5)
+        let dwelled = dwellSeconds >= 10 && (!lastSpeedValid || lastSpeedKmh < 10)
         guard terminusAudioFinished, stopped || dwelled else { return }
 
         // 自动切换方向：终点站变反方向始发站，下一站变反方向相邻站，
