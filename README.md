@@ -1,6 +1,6 @@
 # 公交播报
 
-公交车播报系统模拟器（iOS App，版本 1.5 build 8）。放在车上连接蓝牙音箱：
+公交车播报系统模拟器（iOS App，版本 1.5.2 build 10）。放在车上连接蓝牙音箱：
 每站上传自己的出发、即将到达、到达音频，大按钮手动播报，
 也能靠定位自动播报；去程/返程两套音频一键切换，返程站序自动反转。
 数据只保存在本机，不联网。
@@ -144,7 +144,7 @@
 ## 工程说明
 
 - SwiftUI，部署目标 iOS 17.0，bundle id `com.zw.busannouncer`，
-  版本 1.5 build 8。
+  版本 1.5.2 build 10。
 - `BusAnnouncer.xcodeproj` 为手写工程文件（与报销记账同模式）；
   `BusAnnouncer/Info.plist` 配置了定位权限文案和 location、audio
   后台模式。

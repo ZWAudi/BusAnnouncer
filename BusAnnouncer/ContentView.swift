@@ -205,14 +205,16 @@ struct DriveView: View {
 
     private var routeStateText: String {
         guard let current = store.currentStation else { return "先去添加站点" }
+        if store.stations.count < 2 {
+            return "只有一个站点，再添加一个站点才能发车"
+        }
         if store.isAtTerminus {
+            // 只有真的挂上了待切换才承诺自动切；没挂上（比如方向被手动
+            // 切到终点、或刚加完站）就明确告诉司机点发车，别干等。
             if store.isWaitingTerminusSwitch {
                 return "已到终点，停稳后自动切换\(store.direction.opposite.title)"
             }
-            let autoSwitchReady = store.settings.autoDirectionSwitchEnabled
-            return autoSwitchReady
-                ? "已到终点，停稳后自动切换\(store.direction.opposite.title)"
-                : "已到终点，点发车自动切\(store.direction.opposite.title)"
+            return "已到终点，点发车自动切\(store.direction.opposite.title)出发"
         }
         if store.enRoute, let next = store.nextStation {
             return "前往：\(next.name)"
@@ -318,6 +320,9 @@ struct DriveView: View {
         if let next = store.nextStation {
             return "本站 \(current.name) → 下一站 \(next.name)"
         }
+        if store.stations.count < 2 {
+            return "本站 \(current.name) 是唯一站点，再添加一个站点"
+        }
         return "本站 \(current.name) 是终点，点按切\(store.direction.opposite.title)"
     }
 
@@ -406,7 +411,11 @@ struct DriveView: View {
 
     private var arrivalSubtitle: String {
         guard store.currentStation != nil else { return "还没有站点" }
-        guard let next = store.nextStation else { return "已到终点，点发车自动切\(store.direction.opposite.title)" }
+        guard let next = store.nextStation else {
+            return store.stations.count < 2
+                ? "只有一个站点，再添加一个站点才能发车"
+                : "已到终点，点发车自动切\(store.direction.opposite.title)"
+        }
         let isTerminus = store.stationAfter(next) == nil
         return isTerminus
             ? "播 \(next.name) 到达音频（自动播报的备份）"
@@ -721,8 +730,9 @@ struct DriveView: View {
             return "定位权限已关闭，自动播报用不了"
         }
         guard let next = store.nextStation else {
-            return store.currentStation == nil
-                ? "还没有站点，无法自动播报"
+            if store.currentStation == nil { return "还没有站点，无法自动播报" }
+            return store.stations.count < 2
+                ? "只有一个站点，添加第二个站点后才能自动播报"
                 : "已到终点，点发车自动切\(store.direction.opposite.title)后自动盯下一站"
         }
         guard next.hasLocation(direction: store.direction) else {
@@ -753,8 +763,9 @@ struct DriveView: View {
             return "自动发车：定位权限已关闭，检测不了起步"
         }
         guard let current = store.currentStation, let next = store.nextStation else {
-            return store.currentStation == nil
-                ? "自动发车：还没有站点"
+            if store.currentStation == nil { return "自动发车：还没有站点" }
+            return store.stations.count < 2
+                ? "自动发车：只有一个站点，添加第二个站点后起步自动播报"
                 : "自动发车：已到终点，点发车自动切\(store.direction.opposite.title)后起步自动播报"
         }
         if store.enRoute {

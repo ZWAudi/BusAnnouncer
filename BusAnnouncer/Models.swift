@@ -1380,6 +1380,19 @@ final class Store: ObservableObject {
         terminusAudioFinished = false
     }
 
+    /// 编辑/删除/排序站点后调用：待切换还成立就保留（停在终点时去站点页
+    /// 改个音频，回来仍应自动切方向，不能清掉后干等、起步也不自动发车），
+    /// 不成立（当前站变了、不再是终点、只剩一个站等）才取消。
+    func cancelPendingTerminusSwitchIfInvalid() {
+        guard let stationID = pendingTerminusStationID,
+              let arrivalDirection = pendingTerminusDirection else { return }
+        if !settings.autoDirectionSwitchEnabled || stations.count < 2
+            || direction != arrivalDirection
+            || currentStation?.id != stationID || !isAtTerminus {
+            clearPendingTerminusSwitch()
+        }
+    }
+
     /// 是否正在等终点停稳后自动切换（驾驶页状态显示用）。
     var isWaitingTerminusSwitch: Bool {
         pendingTerminusStationID != nil
@@ -1388,7 +1401,10 @@ final class Store: ObservableObject {
     /// 手动点「到站」推进到终点时调用：和自动到站一样挂上待切换，
     /// 播完停稳后自动切方向（车不在终点范围内时判定会自动取消）。
     func beginPendingTerminusSwitchIfNeeded(engine: AudioEngine? = nil) {
-        guard settings.autoDirectionSwitchEnabled,
+        // 只有一个站点时本站在两个方向都是「终点」，切方向没有下一站，
+        // 绝不能挂待切换：否则停在该站打开 App 就会莫名翻到返程，
+        // 之后加了第二个站也会卡在「终点」没有下一站，自动发车静默不播。
+        guard settings.autoDirectionSwitchEnabled, stations.count >= 2,
               isAtTerminus, let current = currentStation else { return }
         pendingTerminusStationID = current.id
         pendingTerminusDirection = direction
@@ -1428,7 +1444,7 @@ final class Store: ObservableObject {
     func checkPendingTerminusSwitch(location: CLLocation?, engine: AudioEngine) {
         guard let stationID = pendingTerminusStationID,
               let arrivalDirection = pendingTerminusDirection else { return }
-        guard settings.autoDirectionSwitchEnabled,
+        guard settings.autoDirectionSwitchEnabled, stations.count >= 2,
               direction == arrivalDirection,
               currentStation?.id == stationID, isAtTerminus else {
             clearPendingTerminusSwitch()

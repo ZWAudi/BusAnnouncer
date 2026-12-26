@@ -52,7 +52,7 @@ struct StationListView: View {
                         .onMove { source, destination in
                             store.stations.move(fromOffsets: source, toOffset: destination)
                             store.settings.enRoute = false
-                            store.clearPendingTerminusSwitch()
+                            store.cancelPendingTerminusSwitchIfInvalid()
                             store.resetAutoTracking()
                             refreshRegionMonitoring()
                         }
@@ -110,7 +110,7 @@ struct StationListView: View {
         // 删站后行车状态重新对齐：停靠中、清终点待切换、区域监控换目标
         store.settings.enRoute = false
         store.settings.lastArrivalAt = nil
-        store.clearPendingTerminusSwitch()
+        store.cancelPendingTerminusSwitchIfInvalid()
         store.resetAutoTracking()
         store.cleanupOrphanAudioFiles()
         refreshRegionMonitoring()
@@ -536,7 +536,7 @@ struct StationEditView: View {
             notice = "这个站点已经被删除，这次修改没有保存。"
             return
         }
-        store.clearPendingTerminusSwitch()
+        store.cancelPendingTerminusSwitchIfInvalid()
         store.resetAutoTracking()
         // 替换/删除后留下的旧音频文件及时清掉，不等下次启动
         store.cleanupOrphanAudioFiles()
